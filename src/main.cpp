@@ -1,0 +1,643 @@
+#include "timeline.h"
+#include <QtWidgets>
+#include "history.h"
+#include <SoundTouch.h>
+extern "C" {
+#include <libavutil/avutil.h>
+}
+#include <thread>
+#include <windows.h>
+
+// Use the same embedded Windows resource for Explorer and Qt windows.
+static QIcon cueMarksIcon() {
+    QIcon icon;
+    for (int size : {16,20,24,32,40,48,64,96,128,256}) {
+        auto handle = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+            MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR));
+        if (handle) {
+            icon.addPixmap(QPixmap::fromImage(QImage::fromHICON(handle)));
+            DestroyIcon(handle);
+        }
+    }
+    return icon;
+}
+
+class OutputPicker : public QComboBox {
+public:
+    void reload(QString id, QString name) {
+        QSignalBlocker block(this);
+        clear();
+        addItem("Windows default", QString());
+        try {
+            for (const auto& device : audioDevices()) addItem(device.name, device.id);
+        } catch (const std::exception&) {
+            setToolTip("Could not list Windows playback devices. Reopen to retry.");
+        }
+        int index = id.isEmpty() ? 0 : findData(id);
+        if (index < 0) {
+            index = count();
+            addItem(name.remove(" (unavailable)") + " (unavailable)", id);
+        }
+        setCurrentIndex(index);
+        view()->setMinimumWidth(qBound(280, view()->sizeHintForColumn(0)+36, 600));
+    }
+    void showPopup() override {
+        reload(currentData().toString(), currentText());
+        QComboBox::showPopup();
+    }
+};
+
+class Window : public QMainWindow {
+public:
+    Timeline* line = new Timeline;
+    Media media;
+    QLabel *name = new QLabel("CueSlice"), *clock = new QLabel, *length = new QLabel;
+    QLabel *status = new QLabel("Open a file to begin"), *duration = new QLabel;
+    QPushButton *playButton, *loop, *save, *once, *cancel;
+    QDoubleSpinBox *speed, *pitch, *cents;
+    QTimeEdit *in, *out;
+    QCheckBox* effects;
+    QToolButton* theme = new QToolButton;
+    OutputPicker* output = new OutputPicker;
+    QDialog* shortcutDialog = nullptr;
+    QTimer refresh, adjust;
+    bool testMode;
+    std::atomic<double> position{0};
+    std::atomic<float> volume{1};
+    std::atomic<bool> pendingFrame{false};
+    std::jthread player, scan, video, exporter;
+    int generation = 0, run = 0;
+    bool playing = false, selectionOnly = false, exporting = false;
+
+    explicit Window(bool testing = false) : testMode(testing) {
+        setWindowTitle("CueSlice");
+        setAcceptDrops(true);
+        resize(1080, 730);
+        auto file = menuBar()->addMenu("&File");
+        file->addAction("&Open…", QKeySequence::Open, this, &Window::browse);
+        file->addAction("&Save selection…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, &Window::exportRange);
+        file->addSeparator();
+        file->addAction("E&xit", this, &QWidget::close);
+        auto help = menuBar()->addMenu("&Help");
+        help->addAction("&Keyboard shortcuts…", QKeySequence(Qt::Key_F1), this, &Window::showShortcuts);
+        help->addAction("Version History",this,[this]{ showVersionHistory(this); })->setObjectName("historyAction");
+        help->addSeparator();
+        help->addAction("About CueSlice",this,&Window::showAbout)->setObjectName("aboutAction");
+        theme->setCheckable(true);
+        theme->setChecked(true);
+        theme->setCursor(Qt::PointingHandCursor);
+        theme->setIconSize(QSize(20,20));
+        theme->setFixedSize(34,28);
+        menuBar()->setCornerWidget(theme,Qt::TopRightCorner);
+        auto body = new QWidget;
+        setCentralWidget(body);
+        auto layout = new QVBoxLayout(body);
+        layout->setContentsMargins(24,14,24,18);
+        layout->setSpacing(14);
+        auto row = [&] {
+            auto r = new QHBoxLayout;
+            r->setSpacing(10);
+            layout->addLayout(r);
+            return r;
+        };
+        auto button = [&](QHBoxLayout* r, QString text, auto action) {
+            auto b = new QPushButton(text);
+            b->setCursor(Qt::PointingHandCursor);
+            connect(b,&QPushButton::clicked,this,action);
+            r->addWidget(b);
+            return b;
+        };
+        auto header = row();
+        auto brand = new QLabel("CueSlice");
+        brand->setObjectName("brand");
+        header->addWidget(brand);
+        name->setText("No file open");
+        name->setTextFormat(Qt::PlainText);
+        name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        header->addWidget(name,1);
+        button(header,"Open file…",[this]{ browse(); });
+        save = button(header,"Save selection…",[this]{ exportRange(); });
+        save->setObjectName("primary");
+        layout->addWidget(line,1);
+        auto transport = row();
+        button(transport,"|◀  Start",[this]{ seek(0); });
+        playButton = button(transport,"▶  Play",[this]{ toggle(); });
+        playButton->setObjectName("primary");
+        playButton->setMinimumWidth(110);
+        button(transport,"End  ▶|",[this]{ seek(media.duration); });
+        transport->addStretch();
+        clock->setObjectName("clock");
+        transport->addWidget(clock);
+        transport->addWidget(duration);
+        transport->addStretch();
+        once = button(transport,"Play selection",[this]{ start(true); });
+        loop = button(transport,"↻  Loop",[this]{ if (playing) start(loop->isChecked()); });
+        loop->setCheckable(true);
+        auto range = row();
+        range->addWidget(new QLabel("<b>Selection</b>"));
+        auto field = [&](QString title, bool first) {
+            button(range,title,[this,first]{ mark(first); });
+            auto box = new QTimeEdit;
+            box->setButtonSymbols(QAbstractSpinBox::PlusMinus);
+            box->setDisplayFormat("HH:mm:ss.zzz");
+            box->setCurrentSection(QDateTimeEdit::SecondSection);
+            box->setAccessibleName(title);
+            range->addWidget(box);
+            connect(box,&QTimeEdit::timeChanged,this,[this,first](QTime value){
+                double t=value.msecsSinceStartOfDay()/1000.;
+                if (first) setRange(t,line->end==0 ? media.duration : line->end);
+                else setRange(std::min(line->start,t),t);
+                line->showBoundary(first);
+            });
+            return box;
+        };
+        in = field("Set start  [S]",true);
+        out = field("Set end  [E]",false);
+        button(range,"Clear Selection",[this]{ setRange(0,0); });
+        range->addStretch();
+        range->addWidget(length);
+        auto tuning = row();
+        auto control = [&](QString title,double low,double high,double value,double step,QString suffix = {}) {
+            tuning->addWidget(new QLabel(title=="Speed" ? "<b>Speed</b>" : title));
+            auto box = new QDoubleSpinBox;
+            box->setButtonSymbols(QAbstractSpinBox::PlusMinus);
+            box->setDecimals(step<1 ? 2 : 0);
+            box->setRange(low,high);
+            box->setSingleStep(step);
+            box->setValue(value);
+            box->setSuffix(suffix);
+            box->setAccessibleName(title);
+            box->setKeyboardTracking(false);
+            tuning->addWidget(box);
+            auto reset = button(tuning,"Reset",[box,value]{ box->setValue(value); });
+            reset->setObjectName("reset"+title);
+            reset->setAccessibleName("Reset "+title);
+            reset->setToolTip("Reset "+title+" to "+box->text());
+            connect(box,&QDoubleSpinBox::valueChanged,this,[this]{ if (playing) adjust.start(100); });
+            return box;
+        };
+        speed = control("Speed",0.5,2,1,0.05," ×");
+        pitch = control("Semitones",-12,12,0,1);
+        cents = control("Cents",-99,99,0,1);
+        button(tuning,"Reset all",[this]{ speed->setValue(1); pitch->setValue(0); cents->setValue(0); })
+            ->setObjectName("resetAll");
+        tuning->addStretch();
+        effects = new QCheckBox("Apply speed and pitch on save");
+        tuning->addWidget(effects);
+        auto bottom = row();
+        status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        status->setTextFormat(Qt::PlainText);
+        bottom->addWidget(status,1);
+        cancel = button(bottom,"Cancel export",[this]{ exporter.request_stop(); });
+        cancel->hide();
+        bottom->addWidget(new QLabel("Output"));
+        output->setAccessibleName("Audio output device");
+        output->setFixedWidth(245);
+        bottom->addWidget(output);
+        bottom->addWidget(new QLabel("Volume"));
+        auto level = new QSlider(Qt::Horizontal);
+        level->setAccessibleName("Playback volume");
+        level->setRange(0,100);
+        level->setValue(100);
+        level->setFixedWidth(100);
+        bottom->addWidget(level);
+        connect(level,&QSlider::valueChanged,this,[this](int v){ volume=v/100.f; });
+        QString deviceId, deviceName;
+        if (!testing) {
+            auto prefs = new QSettings(qApp->applicationDirPath()+"/CueSlice.ini",QSettings::IniFormat,this);
+            deviceId=prefs->value("outputId").toString();
+            deviceName=prefs->value("outputName").toString();
+            connect(output,&QComboBox::currentIndexChanged,this,[this,prefs]{
+                prefs->setValue("outputId",output->currentData());
+                prefs->setValue("outputName",output->currentText());
+            });
+            level->setValue(prefs->value("volume",100).toInt());
+            restoreTheme(prefs);
+            connect(level,&QSlider::valueChanged,this,[prefs](int v){ prefs->setValue("volume",v); });
+        }
+        output->reload(deviceId,deviceName);
+        output->setToolTip(output->currentText());
+        connect(output,&QComboBox::currentIndexChanged,this,[this]{
+            output->setToolTip(output->currentText());
+            status->setText("Output: "+output->currentText());
+            if (playing && media.audio) start(selectionOnly,true);
+        });
+        bottom->addWidget(new QLabel("WASAPI Shared&nbsp;&nbsp; • &nbsp;&nbsp;<b>v" APP_VERSION "</b>"));
+        line->seek = [this](double t){ seek(t); };
+        line->select = [this](double a,double b){ setRange(a,b); };
+        line->open = [this]{ browse(); };
+        auto shortcut = [&](QKeySequence key,QString description,auto action){
+            auto binding = new QShortcut(key,this,action);
+            binding->setWhatsThis(description);
+        };
+        shortcut(Qt::Key_Space,"Play or pause",[this]{ toggle(); });
+        shortcut(Qt::Key_Home,"Jump to file start",[this]{ seek(0); });
+        shortcut(Qt::Key_End,"Jump to file end",[this]{ seek(media.duration); });
+        shortcut(Qt::Key_S,"Set selection start",[this]{ mark(true); });
+        shortcut(Qt::Key_E,"Set selection end",[this]{ mark(false); });
+        connect(theme,&QToolButton::toggled,this,[this]{ styleWindow(); });
+        connect(&refresh,&QTimer::timeout,this,[this]{ repaintTime(); });
+        adjust.setSingleShot(true);
+        connect(&adjust,&QTimer::timeout,this,[this]{ if (playing) start(selectionOnly,true); });
+        refresh.start(16);
+        setRange(0,0);
+        styleWindow();
+        repaintTime();
+    }
+    ~Window() {
+        for (auto worker : {&player,&scan,&video,&exporter}) worker->request_stop();
+        for (auto worker : {&player,&scan,&video,&exporter}) if (worker->joinable()) worker->join();
+    }
+    void showAbout() {
+        auto dialog = new QDialog(this);
+        dialog->setObjectName("aboutDialog");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("About CueSlice");
+        auto layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(24,22,24,24);
+        layout->setSpacing(16);
+        auto header = new QHBoxLayout;
+        header->setSpacing(16);
+        auto icon = new QLabel;
+        icon->setPixmap(windowIcon().pixmap(QSize(64,64),devicePixelRatioF()));
+        header->addWidget(icon);
+        auto identity = new QVBoxLayout;
+        identity->setSpacing(2);
+        auto nameLabel = new QLabel(qApp->applicationName());
+        nameLabel->setObjectName("brand");
+        identity->addWidget(nameLabel);
+        auto version = new QLabel("Version " + qApp->applicationVersion());
+        version->setObjectName("aboutVersion");
+        version->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        identity->addWidget(version);
+        header->addLayout(identity);
+        header->addStretch();
+        layout->addLayout(header);
+        auto description = new QLabel("Play, loop and extract audio and video clips. Adjust speed and pitch independently.");
+        description->setWordWrap(true);
+        description->setMinimumWidth(360);
+        layout->addWidget(description);
+        auto details = new QGridLayout;
+        details->setHorizontalSpacing(24);
+        details->setVerticalSpacing(8);
+        auto row = [&](int index, QString title, QString value) {
+            details->addWidget(new QLabel("<b>"+title+"</b>"),index,0);
+            auto text = new QLabel(value);
+            text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            details->addWidget(text,index,1);
+        };
+        row(0,"Platform","Windows 11 (x64)");
+        row(1,"Formats","MP3, WAV and MP4");
+        row(2,"Audio output","WASAPI Shared");
+        row(3,"Interface",QString("Qt %1").arg(qVersion()));
+        row(4,"Media engine",QString("FFmpeg %1").arg(QString::fromUtf8(av_version_info()).section('-',0,0)));
+        row(5,"Speed and pitch",QString("SoundTouch %1").arg(soundtouch::SoundTouch::getVersionString()));
+        details->setColumnStretch(1,1);
+        layout->addLayout(details);
+        dialog->open();
+    }
+    void showShortcuts() {
+        if (!shortcutDialog) {
+            shortcutDialog = new QDialog(this);
+            shortcutDialog->setWindowTitle("Keyboard shortcuts");
+            auto grid = new QGridLayout(shortcutDialog);
+            grid->setContentsMargins(22,16,22,16);
+            grid->setHorizontalSpacing(40);
+            grid->setVerticalSpacing(6);
+            int row = 0;
+            auto heading = [&](QString title) {
+                auto label = new QLabel(title);
+                label->setObjectName("shortcutHeading");
+                grid->addWidget(label,row++,0,1,2);
+            };
+            auto entry = [&](QString description,QString keys) {
+                auto key = new QLabel(keys);
+                key->setObjectName("shortcutKey");
+                key->setAlignment(Qt::AlignCenter);
+                grid->addWidget(new QLabel(description),row,0);
+                grid->addWidget(key,row++,1,Qt::AlignRight);
+            };
+            heading("Playback and selection");
+            for (auto binding : findChildren<QShortcut*>(Qt::FindDirectChildrenOnly))
+                entry(binding->whatsThis(),binding->key().toString(QKeySequence::NativeText));
+            heading("File and help");
+            for (auto top : menuBar()->actions()) {
+                if (!top->menu()) continue;
+                for (auto action : top->menu()->actions()) {
+                    for (const auto& key : action->shortcuts())
+                        entry(action->text().remove('&').remove(QChar(0x2026)),key.toString(QKeySequence::NativeText));
+                }
+            }
+            entry("Exit CueSlice","Alt+F4");
+            heading("Navigation");
+            entry("Open File or Help menu","Alt+F / Alt+H");
+            entry("Next or previous control","Tab / Shift+Tab");
+            entry("Adjust a focused value","↑ / ↓");
+            entry("Close this dialog","Esc");
+        }
+        shortcutDialog->show();
+        shortcutDialog->raise();
+        shortcutDialog->activateWindow();
+    }
+    void restoreTheme(QSettings* prefs) {
+        // Resolve the old System option once, keeping existing Dark and Light values.
+        int saved = prefs->value("theme",1).toInt();
+        if (saved==0) {
+            saved = qApp->styleHints()->colorScheme()==Qt::ColorScheme::Dark ? 1 : 2;
+            prefs->setValue("theme",saved);
+        }
+        theme->setChecked(saved==1);
+        connect(theme,&QToolButton::toggled,prefs,[prefs](bool dark){
+            prefs->setValue("theme",dark ? 1 : 2);
+        });
+    }
+    void updateThemeIcon(bool dark) {
+        QPixmap icon(60,60);
+        icon.fill(Qt::transparent);
+        QPainter p(&icon);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(3,3);
+        p.translate(10,10);
+        if (dark) {
+            p.setPen(QPen(QColor("#ffce72"),1.6,Qt::SolidLine,Qt::RoundCap));
+            p.drawEllipse(QPointF(),4,4);
+            for (int i=0;i<8;++i) {
+                p.drawLine(QPointF(0,6.5),QPointF(0,8.5));
+                p.rotate(45);
+            }
+        } else {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#285073"));
+            p.drawEllipse(QPointF(),8,8);
+            p.setCompositionMode(QPainter::CompositionMode_Clear);
+            p.drawEllipse(QPointF(4,-4),7.5,7.5);
+        }
+        p.end();
+        theme->setIcon(QIcon(icon));
+        theme->setToolTip(dark ? "Switch to light mode" : "Switch to dark mode");
+        theme->setAccessibleName(theme->toolTip());
+    }
+    void styleWindow() {
+        bool dark = theme->isChecked();
+        updateThemeIcon(dark);
+        line->dark = dark;
+        line->update();
+        QPalette pal = QApplication::style()->standardPalette();
+        if (dark) {
+            pal.setColor(QPalette::Button,"#22333f");
+            pal.setColor(QPalette::ButtonText,"#eaf1f6");
+            pal.setColor(QPalette::Text,"#eaf1f6");
+            pal.setColor(QPalette::Base,"#22333f");
+            pal.setColor(QPalette::Window,"#18242e");
+            pal.setColor(QPalette::WindowText,"#eaf1f6");
+        }
+        setPalette(pal);
+        setStyleSheet(QString(R"(
+            QWidget { color:%1; background:%2; font: 10pt "Segoe UI"; }
+            QMenuBar { padding:2px 12px; }
+            QMenuBar QToolButton { border:1px solid transparent; border-radius:6px; background:transparent; }
+            QMenuBar QToolButton:hover, QMenuBar QToolButton:focus { background:%3; border-color:%4; }
+            QMenu::item { padding:7px 22px; }
+            QPushButton,QComboBox { background:%3; border:1px solid %4;
+                border-radius:7px; padding:7px 11px; min-height:20px; }
+            QComboBox { padding-right:20px; }
+            QAbstractSpinBox { background:%3; min-height:34px; }
+            QPushButton:hover,QMenu::item:selected,QPushButton:focus { border:1px solid %5; }
+            QPushButton#primary,QPushButton:checked { background:%5; color:%2; font-weight:600; }
+            QPushButton:disabled,QPushButton#primary:disabled { background:%3; color:%6; }
+            QLabel#brand { color:%5; font: bold 17pt "Segoe UI"; padding-right:12px; }
+            QLabel#clock { font: bold 16pt "Consolas"; }
+            QLabel#shortcutHeading { color:%5; font-weight:bold; padding:6px 0 2px; }
+            QLabel#historyTitle { font: bold 15pt "Segoe UI"; }
+            QScrollBar#historyScroll:vertical {
+                background:transparent; border:none; width:12px; margin:0;
+            }
+            QScrollBar#historyScroll::handle:vertical {
+                background:%7; margin:0 3px; border-radius:3px; min-height:32px;
+            }
+            QScrollBar#historyScroll::handle:vertical:hover { background:%8; }
+            QScrollBar#historyScroll::add-line:vertical, QScrollBar#historyScroll::sub-line:vertical {
+                height:0; border:none; background:transparent;
+            }
+            QScrollBar#historyScroll::add-page:vertical, QScrollBar#historyScroll::sub-page:vertical {
+                background:transparent;
+            }
+            QPushButton#releaseCard { background:%3; border:1px solid %4; border-radius:9px; padding:0; }
+            QPushButton#releaseCard:hover, QPushButton#releaseCard:focus { border-color:%5; }
+            QPushButton#releaseCard QLabel { background:transparent; }
+            QLabel#releaseHeading { font-weight:bold; }
+            QLabel#releaseArrow { color:%5; font: 16pt "Segoe UI"; }
+            QLabel#shortcutKey { background:%3; border:1px solid %4; border-radius:4px;
+                min-width:40px; padding:2px 8px; font-weight:600; }
+        )").arg(dark?"#eaf1f6":"#162836",dark?"#18242e":"#f1f5f8",dark?"#22333f":"#ffffff",
+                dark?"#374954":"#d4dee6",dark?"#51e1bf":"#007864",dark?"#8495a2":"#748696",
+                dark?"#38a6cd":"#187fa4",dark?"#64c8eb":"#0c6285"));
+        auto fit = [](QAbstractSpinBox* box, const QString& text) {
+            box->ensurePolished();
+            QStyleOptionSpinBox opt;
+            opt.initFrom(box);
+            opt.frame = box->hasFrame();
+            opt.buttonSymbols = box->buttonSymbols();
+            auto editor = box->style()->subControlRect(QStyle::CC_SpinBox, &opt,
+                                                       QStyle::SC_SpinBoxEditField, box);
+            int controls = opt.rect.width() - editor.width();
+            box->setFixedWidth(controls + box->fontMetrics().horizontalAdvance(text) + 8);
+        };
+        for (auto box : {in,out}) fit(box,box->maximumTime().toString(box->displayFormat()));
+        for (auto box : {speed,pitch,cents}) {
+            auto text = box->locale().toString(box->minimum(),'f',box->decimals());
+            fit(box,text+box->suffix());
+        }
+    }
+    void repaintTime() {
+        double t = position.load();
+        if (!clock->text().isEmpty() && t==line->cursor) return;
+        clock->setText(stamp(t));
+        line->cursor = t;
+        line->update();
+    }
+    void setRange(double a,double b) {
+        if (playing && selectionOnly) pause();
+        a = qBound(0.,a,media.duration);
+        b = qBound(a,b,media.duration);
+        line->start = a;
+        line->end = b;
+        line->boundaryTimer.stop();
+        // Updating the fields from a drag must not feed rounded times back into the range.
+        auto syncField = [](QTimeEdit* box,double seconds) {
+            QTime time=QTime::fromMSecsSinceStartOfDay(qRound(seconds*1000));
+            if (box->time()==time) return;
+            QSignalBlocker block(box);
+            box->setTime(time);
+        };
+        syncField(in,a);
+        syncField(out,b);
+        bool valid = b-a>=0.000999;
+        if (!valid) loop->setChecked(false);
+        loop->setEnabled(valid);
+        once->setEnabled(valid);
+        save->setEnabled(valid && !exporting);
+        length->setText("Duration   "+stamp(b-a));
+        line->update();
+    }
+    void mark(bool first) {
+        double t = position.load();
+        if (first) setRange(t,line->end>t ? line->end : media.duration);
+        else setRange(line->start<t ? line->start : 0,t);
+    }
+    void pause() {
+        ++run;
+        adjust.stop();
+        player.request_stop();
+        if (player.joinable()) player.join();
+        playing=false;
+        playButton->setText("▶  Play");
+    }
+    void seek(double t) {
+        bool resume = playing && t<media.duration;
+        pause();
+        position=t;
+        if (t<line->start || t>=line->end) loop->setChecked(false);
+        if (resume) start(loop->isChecked(),true);
+        repaintTime();
+    }
+    Clip clip(bool apply) const {
+        return {media,line->start,line->end,apply ? speed->value() : 1,
+                apply ? pitch->value()+cents->value()/100 : 0,loop->isChecked()};
+    }
+    void toggle() {
+        if (playing) pause();
+        else start(loop->isChecked(),true);
+    }
+    void start(bool range, bool resume=false) {
+        if (!media.duration) return;
+        pause();
+        auto c = clip(true);
+        if (!range) { c.start=0; c.end=media.duration; c.loop=false; }
+        double t = position.load();
+        if (resume && !c.loop && t>=c.start && t<c.end) c.start=t;
+        position=c.start;
+        playing=true;
+        selectionOnly=range;
+        playButton->setText("Ⅱ  Pause");
+        player=std::jthread([this,c,id=run,deviceId=output->currentData().toString()](std::stop_token token){
+            QString error;
+            try { play(c,token,position,volume,deviceId); }
+            catch (std::exception& e) { error=e.what(); }
+            QMetaObject::invokeMethod(this,[this,id,error]{
+                if (id!=run) return;
+                pause();
+                if (!error.isEmpty()) status->setText(error);
+            });
+        });
+    }
+    void browse() {
+        auto path = QFileDialog::getOpenFileName(this,"Open recording",{},"Media (*.mp3 *.wav *.wave *.mp4)");
+        if (!path.isEmpty()) load(path);
+    }
+    void load(QString path) {
+        Media next;
+        try { next=inspect(path); }
+        catch (std::exception& e) {
+            if (testMode) throw;
+            QMessageBox::warning(this,"Cannot open file",e.what());
+            return;
+        }
+        pause();
+        ++generation;
+        scan.request_stop();
+        video.request_stop();
+        scan={}; video={};
+        pendingFrame=false;
+        media=next;
+        position=0;
+        line->duration=media.duration;
+        line->video=media.video;
+        line->image={};
+        line->peaks.clear();
+        setRange(0,0);
+        name->setText(QFileInfo(path).fileName());
+        name->setToolTip(path);
+        duration->setText("/  "+stamp(media.duration));
+        status->setText("Drag to select   ·   Click to seek   ·   Space to play or pause");
+        auto report = [this,id=generation](QString error){
+            QMetaObject::invokeMethod(this,[this,id,error]{ if (generation==id) status->setText(error); });
+        };
+        if (media.audio) scan=std::jthread([this,id=generation,report](std::stop_token stop){
+            try {
+                waveform(media,stop,[this,id](Peaks peaks){
+                    QMetaObject::invokeMethod(this,[this,id,p=std::move(peaks)]() mutable {
+                        if (generation==id) { line->peaks=std::move(p); line->update(); }
+                    });
+                });
+            } catch (std::exception& e) { report(e.what()); }
+        });
+        if (media.video) video=std::jthread([this,id=generation,report](std::stop_token stop){
+            try {
+                videoFrames(media,stop,position,[this,id,stop](QImage image){
+                    while (pendingFrame && !stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    if (stop.stop_requested()) return;
+                    pendingFrame=true;
+                    QMetaObject::invokeMethod(this,[this,id,image]{
+                        if (generation==id) { line->image=image; line->update(); pendingFrame=false; }
+                    });
+                });
+            } catch (std::exception& e) { report(e.what()); }
+        });
+    }
+    void exportRange() {
+        if (!save->isEnabled()) return;
+        Clip c=clip(effects->isChecked());
+        QFileInfo source(media.path);
+        QString ext=media.video?"mp4":source.suffix().toLower()=="mp3"?"mp3":"wav";
+        QStringList filters;
+        if (media.video) filters<<"Video (*.mp4)";
+        if (media.audio) filters<<"Wave (*.wav)"<<"MP3 (*.mp3)";
+        if (ext=="mp3") filters.move(1,0);
+        QString path=QFileDialog::getSaveFileName(this,"Save selection  ·  "+stamp((c.end-c.start)/c.speed),
+            source.absolutePath()+"/"+source.completeBaseName()+"-clip."+ext,filters.join(";;"));
+        if (path.isEmpty()) return;
+        exporting=true;
+        save->setEnabled(false);
+        cancel->show();
+        status->setText("Saving selection…");
+        exporter=std::jthread([this,c,path](std::stop_token stop){
+            QString message;
+            try {
+                saveClip(c,path,stop);
+                message=stop.stop_requested()?"Export cancelled":"Saved "+path;
+            } catch (std::exception& e) { message="Export failed: "+QString::fromUtf8(e.what()); }
+            QMetaObject::invokeMethod(this,[this,message]{
+                exporting=false;
+                save->setEnabled(once->isEnabled());
+                cancel->hide();
+                status->setText(message);
+                status->setToolTip(message);
+            });
+        });
+    }
+    void dragEnterEvent(QDragEnterEvent* e) override {
+        auto urls=e->mimeData()->urls();
+        if (urls.size()==1 && urls.first().isLocalFile()) e->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent* e) override {
+        load(e->mimeData()->urls().first().toLocalFile());
+        e->acceptProposedAction();
+    }
+};
+
+#include "tests.h"
+int main(int argc,char** argv) {
+    QApplication app(argc,argv);
+    app.setApplicationName("CueSlice");
+    app.setApplicationVersion(APP_VERSION);
+    app.setWindowIcon(cueMarksIcon());
+    app.setStyle("Fusion");
+    auto args=app.arguments();
+    bool testing=args.size()==2 && args[1]=="--test";
+    Window window(testing);
+    if (testing) return testApp(window,app.applicationDirPath()+"/../build/native/fixtures");
+    window.show();
+    if (args.size()==2) window.load(args[1]);
+    return app.exec();
+}

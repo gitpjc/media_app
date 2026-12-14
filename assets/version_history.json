@@ -1,5 +1,107 @@
 [
   {
+    "version": "0.8.0",
+    "changedAt": "2026-12-14T20:47:35+11:00",
+    "summary": "Added About CueSlice to the Help menu.",
+    "details": "The About dialog shows the Cue Marks icon, current app version, supported formats, Windows platform, audio output mode and versions of Qt, FFmpeg and SoundTouch."
+  },
+  {
+    "version": "0.7.0",
+    "changedAt": "2026-12-14T20:42:00+11:00",
+    "summary": "Added the Cue Marks application icon.",
+    "details": "The executable and app windows share an embedded icon with mint selection brackets and an orange playhead. Ten sizes cover Windows title bars, the taskbar and File Explorer."
+  },
+  {
+    "version": "0.6.2",
+    "changedAt": "2026-12-14T20:36:56+11:00",
+    "summary": "Made the main window version number bold.",
+    "details": "The version number now stands out beside the audio output mode in the bottom-right corner."
+  },
+  {
+    "version": "0.6.1",
+    "changedAt": "2026-12-14T20:34:37+11:00",
+    "summary": "Removed the Close button row from Keyboard shortcuts.",
+    "details": "Use the title-bar X or press Esc to close the dialog."
+  },
+  {
+    "version": "0.6.0",
+    "changedAt": "2026-12-14T20:08:17+11:00",
+    "summary": "Moved theme switching to the right end of the menu bar.",
+    "details": "Click the sun for light mode or the moon for dark mode. CueSlice remembers the choice. The former System setting adopts the current Windows appearance once."
+  },
+  {
+    "version": "0.5.2",
+    "changedAt": "2026-12-14T20:04:31+11:00",
+    "summary": "Gave the Version History cards more space.",
+    "details": "Removed the bottom Close button row from Version History. Use the title-bar X or press Esc to close the list."
+  },
+  {
+    "version": "0.5.1",
+    "changedAt": "2026-12-14T20:02:08+11:00",
+    "summary": "Updated the Version History scrollbar.",
+    "details": "Replaced the boxed scrollbar and arrow buttons with a slim, rounded blue thumb on a transparent track. The thumb changes colour on hover and adapts to light and dark themes."
+  },
+  {
+    "version": "0.5.0",
+    "changedAt": "2026-12-14T19:54:59+11:00",
+    "summary": "Added Version History to the Help menu.",
+    "details": "Browse releases from newest to oldest. Each card shows the version, local date and time, and a summary. Select a card to read the full change details."
+  },
+  {
+    "version": "0.4.2",
+    "changedAt": "2026-12-14T19:52:22+11:00",
+    "summary": "Changed the Set start shortcut from I to S.",
+    "details": "Updated the button, shortcut list, documentation and tests. E still sets the end and Ctrl+Shift+S saves the selection."
+  },
+  {
+    "version": "0.4.1",
+    "changedAt": "2026-12-14T19:50:02+11:00",
+    "summary": "Changed the Set end shortcut from O to E.",
+    "details": "Updated the button, shortcut list, documentation and tests. Ctrl+O still opens files."
+  },
+  {
+    "version": "0.4.0",
+    "changedAt": "2026-12-14T19:47:42+11:00",
+    "summary": "Added a keyboard shortcuts dialog under Help.",
+    "details": "Press F1 or choose Help → Keyboard shortcuts to see playback, selection, file and navigation keys. The dialog reads the active app shortcut bindings. Ctrl+Shift+S saves a selection. Added checks for opening, shortcut coverage and closing with Escape."
+  },
+  {
+    "version": "0.3.3",
+    "changedAt": "2026-12-14T19:42:53+11:00",
+    "summary": "Bolded Selection and Speed and made the five input fields more compact.",
+    "details": "Sized the two time fields and the Speed, Semitones and Cents controls using font metrics, display formats and step button widths. Added a layout check for full timestamps, maximum speed and signed pitch values."
+  },
+  {
+    "version": "0.3.2",
+    "changedAt": "2026-12-14T19:34:12+11:00",
+    "summary": "Updated selection markers immediately when editing start and end times.",
+    "details": "Renamed Set in and Set out to Set start and Set end, preserving I and O. Time adjustments update the timeline and duration without leaving the field. A temporary timestamp shows changes smaller than one pixel. Added tests for both fields and millisecond adjustments."
+  },
+  {
+    "version": "0.3.1",
+    "changedAt": "2026-12-14T19:29:35+11:00",
+    "summary": "Clarified the selection controls.",
+    "details": "Added Selection at the start of the row, renamed Clear to Clear Selection and labelled the selected time span Duration."
+  },
+  {
+    "version": "0.3.0",
+    "changedAt": "2026-12-14T19:01:55+11:00",
+    "summary": "Added independent resets for Speed, Semitones and Cents.",
+    "details": "Renamed Pitch and Fine to Semitones and Cents, removed the st and ct suffixes and retained Reset all. Added tests for each reset and the numeric pitch fields."
+  },
+  {
+    "version": "0.2.0",
+    "changedAt": "2026-12-14T18:02:18+11:00",
+    "summary": "Added an audio output selector beside the volume control.",
+    "details": "Choose Windows default or an active WASAPI Shared playback device. CueSlice remembers the device locally, refreshes the list when opened and marks missing devices unavailable. Added checks for device listing, unavailable devices and switching during silent playback."
+  },
+  {
+    "version": "0.1.0",
+    "changedAt": "2026-12-14T17:53:00+11:00",
+    "summary": "Built the first Windows 11 x64 version of CueSlice.",
+    "details": "Added the C++20 and Qt Widgets desktop app, project-local dependency setup, FFmpeg audio and video decoding, shared WASAPI playback, waveform and video views, selections, short-loop caching, SoundTouch tempo and pitch controls, volume, theme preferences and cancellable WAV, MP3 and MP4 exports. Added synthetic media tests and build instructions. ASIO, exclusive output, timeline zoom and frame stepping remain planned."
+  },
+  {
     "version": "0.0.2",
     "changedAt": "2026-12-14T17:11:13+11:00",
     "summary": "Added the Windows audio output comparison to the CueSlice plan.",
