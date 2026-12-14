@@ -22,14 +22,20 @@ struct Clip {
 };
 
 using Samples = std::function<void(const float*, int)>;
-using Peaks = std::vector<float>;
+struct Peak { float low = 1, high = -1; };
+using Peaks = std::vector<Peak>;
 Media inspect(const QString& path);
 void audioBlocks(const Clip& clip, int rate, int channels, std::stop_token stop, const Samples& send);
-void waveform(const Media&, std::stop_token, std::function<void(Peaks)> publish);
+void waveform(const Clip&, std::stop_token, std::function<void(Peaks)> publish);
 void videoFrames(const Media&, std::stop_token, const std::atomic<double>& time,
                  std::function<void(QImage)> display);
 struct AudioDevice { QString id, name; };
 std::vector<AudioDevice> audioDevices();
+struct Tuning {
+    int percent, cents;
+    bool operator==(const Tuning&) const = default;
+};
 void play(const Clip&, std::stop_token, std::atomic<double>& time,
-          const std::atomic<float>& volume, const QString& deviceId);
+          const std::atomic<float>& volume, const QString& deviceId,
+          const std::atomic<Tuning>& tuning);
 void saveClip(const Clip&, const QString& path, std::stop_token);

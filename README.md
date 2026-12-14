@@ -1,4 +1,16 @@
-# CueSlice 0.8.0
+# CueSlice 0.13.1
+
+Use **Save entire file** (Ctrl+S) for the full recording, even when part of it is selected. **Save selection** (Ctrl+Shift+S) exports only the marked range. Both open a Save As dialog and protect the original.
+
+Check **Apply speed and pitch on save** to include the current settings. For example, `song_SP0.75,ST-2,CT+15.mp3` uses 0.75× speed, −2 semitones and +15 cents. A selection adds `-clip` before the settings. Unchecked, the suggested names are `song-copy.mp3` and `song-clip.mp3` and the controls do not affect the export.
+
+See [audio accuracy checks](DOCO/Codex/AudioAccuracy.md) for measured speed, pitch, sample peaks and processing limits. The release build runs both the app smoke test and a separate synthetic audio test.
+
+Choose **File → Recent Files** to reopen one of the last ten recordings. The list is stored locally in `dist/CueSlice.ini`. **Clear Recent Files** removes the saved paths and leaves your recordings intact.
+
+For audio files, use **+** and **−** above the waveform to zoom around the playhead, or scroll over the waveform to zoom around the pointer. Drag the horizontal scrollbar to pan. **Fit** shows the entire recording again. Zoom preserves the selection and leaves the window size unchanged.
+
+Enable **View → Remember window size** to reopen CueSlice at the size it had when you closed it, including maximized windows. Uncheck it to return to the default 1080 × 730 on the next launch.
 
 Choose **Help → About CueSlice** for the app version, supported formats, audio output mode and library versions.
 
@@ -29,8 +41,8 @@ The script stages Qt 6.8.3, SoundTouch 2.3.3 and FFmpeg 9.1 under `build/deps`, 
 ## Initial build limits
 
 - Selectable WASAPI Shared device, stereo 48 kHz float playback. No ASIO or exclusive mode yet. Playback position uses submitted samples minus queued samples. Real-world latency, long-run sync and memory budgets remain unmeasured.
-- A fixed 8,192-bin waveform overview keeps memory bounded. Time editing uses milliseconds for recordings under 24 hours. Zoom, sample stepping and video frame snapping remain planned.
-- Short loops cache up to four seconds of processed stereo. Longer loops reopen the decoder and can have a gap. Changing effects restarts playback at the current position or the loop start. Listen for artifacts near processed boundaries.
+- The waveform uses up to 8,192 minimum/maximum pairs for the overview and another 8,192 for the visible interval. Zoom in to a 50 ms view. Time editing uses milliseconds for recordings under 24 hours. Sample stepping and video frame snapping remain planned.
+- Short loops cache up to four seconds of processed stereo. Longer loops reopen the decoder and can have a gap. Live effect changes keep the audio device open and blend the two settings over 5 ms. Heavy decoding can still cause a gap. Check processed boundaries and transients by ear.
 - The primary video target is ordinary H.264 MP4 with AAC or no sound. Rotation, variable frame rate, unequal audio and video durations, and offset tracks need more testing. The preview uses software decoding. MP4 export uses FFmpeg with libx264 and AAC. WAV export uses 24-bit PCM. MP3 and MP4 are re-encoded.
 - This is a local development build. Review the GPL-enabled FFmpeg build and the Qt, SoundTouch and runtime redistribution terms before sharing it.
 

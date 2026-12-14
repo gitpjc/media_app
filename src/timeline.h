@@ -2,6 +2,8 @@
 #include "media.h"
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
+#include <QWheelEvent>
 #include <QTimer>
 #include <QWidget>
 #include <cmath>
@@ -16,7 +18,11 @@ inline QString stamp(double seconds) {
 class Timeline : public QWidget {
 public:
     double duration = 0, start = 0, end = 0, cursor = 0;
-    Peaks peaks;
+    Peaks peaks, detail;
+    double offset = 0, visible = 0;
+    double detailStart = 0, detailEnd = 0;
+    QScrollBar* pan = new QScrollBar(Qt::Horizontal,this);
+    std::function<void()> viewChanged;
     QImage image;
     bool video = false, dark = true;
     QTimer boundaryTimer;
@@ -28,17 +34,61 @@ public:
         setMinimumSize(520, 230);
         setMouseTracking(true);
         setAccessibleName("Media timeline");
+        pan->hide();
+        pan->setObjectName("wavePan");
+        pan->setAccessibleName("Pan waveform");
+        connect(pan,&QScrollBar::valueChanged,this,[this](int value){
+            if (pan->maximum()) setView(value*(duration-visible)/pan->maximum(),visible);
+        });
         boundaryTimer.setSingleShot(true);
         connect(&boundaryTimer,&QTimer::timeout,this,[this]{ update(); });
     }
     void showBoundary(bool first) {
         editingStart=first;
+        reveal(first ? start : end);
         boundaryTimer.start(1500);
         update();
     }
     int ruler() const { return video ? height() - 96 : 0; }
-    int x(double t) const { return 18 + qRound((width() - 36) * t / duration); }
-    double at(int px) const { return duration * qBound(0., (px - 18.) / (width() - 36), 1.); }
+    bool zoomed() const { return visible < duration; }
+    double minimumSpan() const { return std::min(duration,0.05); }
+    bool containsTime(double t) const { return t>=offset && t<=offset+visible+1e-9; }
+    void setView(double left,double seconds) {
+        visible = video ? duration : qBound(minimumSpan(),seconds,duration);
+        offset = qBound(0.,left,duration-visible);
+        QSignalBlocker block(pan);
+        pan->setVisible(zoomed());
+        if (zoomed()) {
+            pan->setRange(0,qRound((duration-visible)*1000));
+            pan->setPageStep(qRound(visible*1000));
+            pan->setSingleStep(std::max(1,pan->pageStep()/10));
+            pan->setValue(qRound(offset*1000));
+        }
+        if (viewChanged) viewChanged();
+        update();
+    }
+    void zoom(double factor,double focus) {
+        if (!duration || video) return;
+        double seconds=qBound(minimumSpan(),visible/factor,duration);
+        if (seconds==visible) return;
+        if (!containsTime(focus)) focus=offset+visible/2;
+        setView(focus-(focus-offset)*seconds/visible,seconds);
+    }
+    void reveal(double t) {
+        if (zoomed() && !containsTime(t)) setView(t-visible/2,visible);
+    }
+    int x(double t) const {
+        return 18 + qRound((width()-36)*qBound(-1.,(t-offset)/visible,2.));
+    }
+    double at(int px) const { return offset + visible * qBound(0., (px - 18.) / (width() - 36), 1.); }
+    void resizeEvent(QResizeEvent*) override {
+        pan->setGeometry(18,height()-20,width()-36,16);
+    }
+    void wheelEvent(QWheelEvent* e) override {
+        if (!duration || video || !e->angleDelta().y()) { e->ignore(); return; }
+        zoom(std::exp2(e->angleDelta().y()/120.),at(qRound(e->position().x())));
+        e->accept();
+    }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         QColor base(dark ? "#101920" : "#ffffff"), ink(dark ? "#eaf2fa" : "#142737");
@@ -69,12 +119,13 @@ public:
             p.drawImage(QRect((width()-size.width())/2, (top-size.height())/2, size.width(), size.height()), image);
         }
         p.setFont(QFont("Consolas", 9));
-        int mid = (top+30+height())/2;
+        int bottom=height()-(zoomed()?24:9);
+        int mid = (top+25+bottom)/2;
         int ticks = width()/115;
         for (int i=0; i<=ticks; ++i) {
-            double t = duration*i/ticks;
+            double t = offset+visible*i/ticks;
             p.setPen(grid);
-            p.drawLine(x(t), top+25, x(t), height()-9);
+            p.drawLine(x(t), top+25, x(t), bottom);
             p.setPen(muted);
             QString label = stamp(t);
             if (duration < 3600) label.remove(0,3);
@@ -83,26 +134,40 @@ public:
         p.setPen(grid);
         p.drawLine(18,mid,width()-18,mid);
         int span = width()-36;
-        for (int i=0; !peaks.empty() && i<span; ++i) {
-            float peak = 0;
-            for (size_t j=i*peaks.size()/span; j<(i+1)*peaks.size()/span; ++j)
-                peak = std::max(peak, peaks[j]);
-            int h = std::max(1,qRound(std::min(1.f,peak)*(height()-mid-10)));
-            p.setPen(i+18 < x(cursor) ? accent : QColor(dark ? "#7297b3" : "#60819e"));
-            p.drawLine(i+18,mid-h,i+18,mid+h);
+        const auto& bins=detail.empty() ? peaks : detail;
+        double sourceSpan=detail.empty() ? duration : detailEnd-detailStart;
+        double first=detail.empty() ? offset : std::max(0.,offset-detailStart);
+        first=first/sourceSpan*bins.size();
+        double step=bins.size()*visible/sourceSpan/span;
+        const QColor upcoming(dark ? "#7297b3" : "#60819e");
+        int playX=x(cursor);
+        for (int i=0; !bins.empty() && i<span; ++i) {
+            size_t begin=size_t(first+i*step);
+            size_t limit=std::min(bins.size(),size_t(std::ceil(first+(i+1)*step)));
+            Peak peak;
+            for (size_t j=begin; j<limit; ++j) {
+                peak.low=std::min(peak.low,bins[j].low);
+                peak.high=std::max(peak.high,bins[j].high);
+            }
+            if (peak.low>peak.high) continue;
+            auto y=[&](float value){ return mid-qRound(qBound(-1.f,value,1.f)*(bottom-mid-2)); };
+            p.setPen(i+18 < playX ? accent : upcoming);
+            p.drawLine(i+18,y(peak.high),i+18,y(peak.low)+1);
         }
         if (end > start) {
             QColor tint = accent;
             tint.setAlpha(42);
-            p.fillRect(x(start),top+25,x(end)-x(start),height()-top-34,tint);
+            int left=std::max(18,x(start)), right=std::min(width()-18,x(end));
+            if (right>left) p.fillRect(left,top+25,right-left,bottom-top-25,tint);
             for (double edge : {start,end}) {
-                p.fillRect(x(edge)-1,top+25,2,height()-top-34,accent);
+                if (!containsTime(edge)) continue;
+                p.fillRect(x(edge)-1,top+25,2,bottom-top-25,accent);
                 p.fillRect(x(edge)-4,top+25,8,13,accent);
             }
         }
-        p.fillRect(x(cursor)-1,top+21,2,height()-top-26,QColor("#ff9560"));
+        if (containsTime(cursor)) p.fillRect(playX-1,top+21,2,bottom-top-17,QColor("#ff9560"));
         // A millisecond step can be smaller than one pixel on the overview.
-        if (boundaryTimer.isActive()) {
+        if (boundaryTimer.isActive() && containsTime(editingStart ? start : end)) {
             double edge=editingStart ? start : end;
             QString text=(editingStart ? "Start " : "End ")+stamp(edge);
             int w=p.fontMetrics().horizontalAdvance(text)+16;

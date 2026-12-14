@@ -28,5 +28,5 @@ if (!(Test-Path "$deps\6.8.3\msvc2022_64\bin\Qt6Widgets.dll")) {
     } finally { Pop-Location }
 }
 Invoke-Checked "$tools\cmake.exe" @('-S','.','-B','build/native','-A','x64')
-Invoke-Checked "$tools\cmake.exe" @('--build','build/native','--config','Release','--parallel','4')
+Invoke-Checked "$tools\cmake.exe" @('--build','build/native','--config','Release','--parallel','1')
 Invoke-Checked "$tools\ctest.exe" @('--test-dir','build/native','-C','Release','--output-on-failure')

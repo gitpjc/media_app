@@ -53,19 +53,31 @@ public:
     Media media;
     QLabel *name = new QLabel("CueSlice"), *clock = new QLabel, *length = new QLabel;
     QLabel *status = new QLabel("Open a file to begin"), *duration = new QLabel;
-    QPushButton *playButton, *loop, *save, *once, *cancel;
+    QPushButton *playButton, *loop, *save, *saveFile, *once, *cancel;
+    QAction *fileExport, *selectionExport;
+    enum class Scope { EntireFile, Selection };
     QDoubleSpinBox *speed, *pitch, *cents;
     QTimeEdit *in, *out;
     QCheckBox* effects;
     QToolButton* theme = new QToolButton;
     OutputPicker* output = new OutputPicker;
     QDialog* shortcutDialog = nullptr;
-    QTimer refresh, adjust;
+    QAction* rememberSize;
+    QMenu* recentMenu;
+    QStringList recentFiles;
+    static constexpr int recentLimit = 10;
+    QSettings* windowSettings = nullptr;
+    QTimer refresh, adjust, detailDelay;
+    QPushButton *zoomIn, *zoomOut, *fit;
+    QLabel* zoomLevel = new QLabel;
     bool testMode;
     std::atomic<double> position{0};
     std::atomic<float> volume{1};
+    std::atomic<Tuning> tuning{Tuning{100,0}};
     std::atomic<bool> pendingFrame{false};
-    std::jthread player, scan, video, exporter;
+    std::jthread player, scan, video, exporter, detailScan;
+    int viewId = 0;
+    double cachedViewSpan = 0;
     int generation = 0, run = 0;
     bool playing = false, selectionOnly = false, exporting = false;
 
@@ -75,9 +87,18 @@ public:
         resize(1080, 730);
         auto file = menuBar()->addMenu("&File");
         file->addAction("&Open…", QKeySequence::Open, this, &Window::browse);
-        file->addAction("&Save selection…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, &Window::exportRange);
+        recentMenu = file->addMenu("&Recent Files");
+        recentMenu->setToolTipsVisible(true);
+        connect(recentMenu,&QMenu::aboutToShow,this,&Window::populateRecentFiles);
+        fileExport=file->addAction("Save entire &file…",QKeySequence::Save,this,
+                                   [this]{ exportAudioVideo(Scope::EntireFile); });
+        selectionExport=file->addAction("&Save selection…",QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S),this,
+                                        [this]{ exportAudioVideo(Scope::Selection); });
         file->addSeparator();
         file->addAction("E&xit", this, &QWidget::close);
+        auto view = menuBar()->addMenu("&View");
+        rememberSize = view->addAction("Remember window size");
+        rememberSize->setCheckable(true);
         auto help = menuBar()->addMenu("&Help");
         help->addAction("&Keyboard shortcuts…", QKeySequence(Qt::Key_F1), this, &Window::showShortcuts);
         help->addAction("Version History",this,[this]{ showVersionHistory(this); })->setObjectName("historyAction");
@@ -115,8 +136,24 @@ public:
         name->setTextFormat(Qt::PlainText);
         name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         header->addWidget(name,1);
+        zoomOut=button(header,"−",[this]{ line->zoom(0.5,line->cursor); });
+        zoomLevel->setAlignment(Qt::AlignCenter);
+        zoomLevel->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);
+        header->addWidget(zoomLevel);
+        zoomIn=button(header,"+",[this]{ line->zoom(2,line->cursor); });
+        fit=button(header,"Fit",[this]{ line->setView(0,media.duration); });
+        zoomOut->setAccessibleName("Zoom out");
+        zoomIn->setAccessibleName("Zoom in");
+        zoomOut->setToolTip("Zoom out");
+        zoomIn->setToolTip("Zoom in");
+        fit->setToolTip("Fit the entire waveform");
+        line->viewChanged=[this]{ updateWaveView(); };
+        detailDelay.setSingleShot(true);
+        connect(&detailDelay,&QTimer::timeout,this,&Window::loadDetail);
+        updateWaveView();
         button(header,"Open file…",[this]{ browse(); });
-        save = button(header,"Save selection…",[this]{ exportRange(); });
+        saveFile = button(header,"Save entire file…",[this]{ fileExport->trigger(); });
+        save = button(header,"Save selection…",[this]{ selectionExport->trigger(); });
         save->setObjectName("primary");
         layout->addWidget(line,1);
         auto transport = row();
@@ -156,9 +193,9 @@ public:
         button(range,"Clear Selection",[this]{ setRange(0,0); });
         range->addStretch();
         range->addWidget(length);
-        auto tuning = row();
+        auto tuningRow = row();
         auto control = [&](QString title,double low,double high,double value,double step,QString suffix = {}) {
-            tuning->addWidget(new QLabel(title=="Speed" ? "<b>Speed</b>" : title));
+            tuningRow->addWidget(new QLabel(title=="Speed" ? "<b>Speed</b>" : title));
             auto box = new QDoubleSpinBox;
             box->setButtonSymbols(QAbstractSpinBox::PlusMinus);
             box->setDecimals(step<1 ? 2 : 0);
@@ -168,8 +205,8 @@ public:
             box->setSuffix(suffix);
             box->setAccessibleName(title);
             box->setKeyboardTracking(false);
-            tuning->addWidget(box);
-            auto reset = button(tuning,"Reset",[box,value]{ box->setValue(value); });
+            tuningRow->addWidget(box);
+            auto reset = button(tuningRow,"Reset",[box,value]{ box->setValue(value); });
             reset->setObjectName("reset"+title);
             reset->setAccessibleName("Reset "+title);
             reset->setToolTip("Reset "+title+" to "+box->text());
@@ -179,11 +216,11 @@ public:
         speed = control("Speed",0.5,2,1,0.05," ×");
         pitch = control("Semitones",-12,12,0,1);
         cents = control("Cents",-99,99,0,1);
-        button(tuning,"Reset all",[this]{ speed->setValue(1); pitch->setValue(0); cents->setValue(0); })
+        button(tuningRow,"Reset all",[this]{ speed->setValue(1); pitch->setValue(0); cents->setValue(0); })
             ->setObjectName("resetAll");
-        tuning->addStretch();
+        tuningRow->addStretch();
         effects = new QCheckBox("Apply speed and pitch on save");
-        tuning->addWidget(effects);
+        tuningRow->addWidget(effects);
         auto bottom = row();
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         status->setTextFormat(Qt::PlainText);
@@ -205,6 +242,7 @@ public:
         QString deviceId, deviceName;
         if (!testing) {
             auto prefs = new QSettings(qApp->applicationDirPath()+"/CueSlice.ini",QSettings::IniFormat,this);
+            restorePreferences(prefs);
             deviceId=prefs->value("outputId").toString();
             deviceName=prefs->value("outputName").toString();
             connect(output,&QComboBox::currentIndexChanged,this,[this,prefs]{
@@ -238,15 +276,43 @@ public:
         connect(theme,&QToolButton::toggled,this,[this]{ styleWindow(); });
         connect(&refresh,&QTimer::timeout,this,[this]{ repaintTime(); });
         adjust.setSingleShot(true);
-        connect(&adjust,&QTimer::timeout,this,[this]{ if (playing) start(selectionOnly,true); });
+        connect(&adjust,&QTimer::timeout,this,[this]{
+            if (!playing) return;
+            if (media.audio) updateTuning();
+            else start(selectionOnly,true);
+        });
         refresh.start(16);
         setRange(0,0);
         styleWindow();
         repaintTime();
     }
+    void restorePreferences(QSettings* prefs) {
+        windowSettings = prefs;
+        recentFiles = prefs->value("recentFiles").toStringList().mid(0,recentLimit);
+        rememberSize->setChecked(prefs->value("window/rememberSize",false).toBool());
+        if (!rememberSize->isChecked()) return;
+        QSize saved = prefs->value("window/size").toSize();
+        if (!saved.isEmpty()) resize(saved.boundedTo(screen()->availableGeometry().size()));
+        if (prefs->value("window/maximized",false).toBool())
+            setWindowState(Qt::WindowMaximized);
+    }
+    void closeEvent(QCloseEvent* event) override {
+        QMainWindow::closeEvent(event);
+        if (!event->isAccepted() || !windowSettings) return;
+        windowSettings->setValue("window/rememberSize",rememberSize->isChecked());
+        if (rememberSize->isChecked()) {
+            QSize normal = normalGeometry().size();
+            windowSettings->setValue("window/size",normal.isEmpty() ? size() : normal);
+            windowSettings->setValue("window/maximized",isMaximized());
+        } else {
+            windowSettings->remove("window/size");
+            windowSettings->remove("window/maximized");
+        }
+        windowSettings->sync();
+    }
     ~Window() {
-        for (auto worker : {&player,&scan,&video,&exporter}) worker->request_stop();
-        for (auto worker : {&player,&scan,&video,&exporter}) if (worker->joinable()) worker->join();
+        for (auto worker : {&player,&scan,&video,&exporter,&detailScan}) worker->request_stop();
+        for (auto worker : {&player,&scan,&video,&exporter,&detailScan}) if (worker->joinable()) worker->join();
     }
     void showAbout() {
         auto dialog = new QDialog(this);
@@ -330,7 +396,7 @@ public:
             }
             entry("Exit CueSlice","Alt+F4");
             heading("Navigation");
-            entry("Open File or Help menu","Alt+F / Alt+H");
+            entry("Open File, View or Help","Alt+F / Alt+V / Alt+H");
             entry("Next or previous control","Tab / Shift+Tab");
             entry("Adjust a focused value","↑ / ↓");
             entry("Close this dialog","Esc");
@@ -404,6 +470,8 @@ public:
             QAbstractSpinBox { background:%3; min-height:34px; }
             QPushButton:hover,QMenu::item:selected,QPushButton:focus { border:1px solid %5; }
             QPushButton#primary,QPushButton:checked { background:%5; color:%2; font-weight:600; }
+            QPushButton#clearRecent { border:1px solid %5; color:%5; font-weight:600; padding:5px 18px; }
+            QPushButton#clearRecent:hover,QPushButton#clearRecent:focus { background:%5; color:%2; }
             QPushButton:disabled,QPushButton#primary:disabled { background:%3; color:%6; }
             QLabel#brand { color:%5; font: bold 17pt "Segoe UI"; padding-right:12px; }
             QLabel#clock { font: bold 16pt "Consolas"; }
@@ -411,6 +479,15 @@ public:
             QLabel#historyTitle { font: bold 15pt "Segoe UI"; }
             QScrollBar#historyScroll:vertical {
                 background:transparent; border:none; width:12px; margin:0;
+            }
+            QScrollBar#wavePan:horizontal { background:%3; border:0; border-radius:7px; margin:0; }
+            QScrollBar#wavePan::handle:horizontal { background:%7; min-width:32px; border-radius:5px; margin:3px 0; }
+            QScrollBar#wavePan::handle:horizontal:hover { background:%8; }
+            QScrollBar#wavePan::add-line:horizontal, QScrollBar#wavePan::sub-line:horizontal {
+                width:0; background:transparent;
+            }
+            QScrollBar#wavePan::add-page:horizontal, QScrollBar#wavePan::sub-page:horizontal {
+                background:transparent;
             }
             QScrollBar#historyScroll::handle:vertical {
                 background:%7; margin:0 3px; border-radius:3px; min-height:32px;
@@ -432,7 +509,7 @@ public:
         )").arg(dark?"#eaf1f6":"#162836",dark?"#18242e":"#f1f5f8",dark?"#22333f":"#ffffff",
                 dark?"#374954":"#d4dee6",dark?"#51e1bf":"#007864",dark?"#8495a2":"#748696",
                 dark?"#38a6cd":"#187fa4",dark?"#64c8eb":"#0c6285"));
-        auto fit = [](QAbstractSpinBox* box, const QString& text) {
+        auto fitField = [](QAbstractSpinBox* box, const QString& text) {
             box->ensurePolished();
             QStyleOptionSpinBox opt;
             opt.initFrom(box);
@@ -443,16 +520,61 @@ public:
             int controls = opt.rect.width() - editor.width();
             box->setFixedWidth(controls + box->fontMetrics().horizontalAdvance(text) + 8);
         };
-        for (auto box : {in,out}) fit(box,box->maximumTime().toString(box->displayFormat()));
+        for (auto box : {in,out}) fitField(box,box->maximumTime().toString(box->displayFormat()));
         for (auto box : {speed,pitch,cents}) {
             auto text = box->locale().toString(box->minimum(),'f',box->decimals());
-            fit(box,text+box->suffix());
+            fitField(box,text+box->suffix());
         }
+    }
+    void updateWaveView() {
+        bool audio=media.audio && !media.video;
+        if (audio && playing && line->zoomed() && !line->detail.empty() &&
+            line->visible==cachedViewSpan && line->offset>=line->detailStart &&
+            line->offset+line->visible<=line->detailEnd) return;
+        ++viewId;
+        detailScan.request_stop();
+        detailDelay.stop();
+        line->detail.clear();
+        for (auto b : {zoomIn,zoomOut,fit}) b->setVisible(audio);
+        zoomLevel->setVisible(audio);
+        if (!audio) return;
+        zoomIn->setEnabled(line->visible>line->minimumSpan());
+        zoomOut->setEnabled(line->zoomed());
+        fit->setEnabled(line->zoomed());
+        double factor=media.duration/line->visible;
+        zoomLevel->setText(QString::number(factor,'f',factor<10 && factor!=std::round(factor) ? 1 : 0)+"×");
+        if (line->zoomed()) detailDelay.start(playing ? 0 : 75);
+    }
+    void loadDetail() {
+        // Decode ahead during playback so short views can share one block.
+        double span = playing ? qBound(line->visible,0.5,line->visible*6) : line->visible;
+        Clip view{media,line->offset,std::min(media.duration,line->offset+span)};
+        cachedViewSpan=line->visible;
+        line->detailStart=view.start;
+        line->detailEnd=view.end;
+        detailScan=std::jthread([this,id=viewId,view](std::stop_token stop){
+            try {
+                waveform(view,stop,[this,id](Peaks peaks){
+                    QMetaObject::invokeMethod(this,[this,id,p=std::move(peaks)]() mutable {
+                        if (viewId==id) { line->detail=std::move(p); line->update(); }
+                    });
+                });
+            } catch (const std::exception& e) {
+                QMetaObject::invokeMethod(this,[this,id,error=QString::fromUtf8(e.what())]{
+                    if (viewId==id) status->setText(error);
+                });
+            }
+        });
     }
     void repaintTime() {
         double t = position.load();
         if (!clock->text().isEmpty() && t==line->cursor) return;
         clock->setText(stamp(t));
+        if (playing && line->zoomed() && line->containsTime(line->cursor) &&
+            !line->containsTime(t) && !line->pan->isSliderDown()) {
+            double left=qBound(0.,t-line->visible*0.1,media.duration-line->visible);
+            line->setView(left,line->visible);
+        }
         line->cursor = t;
         line->update();
     }
@@ -476,7 +598,7 @@ public:
         if (!valid) loop->setChecked(false);
         loop->setEnabled(valid);
         once->setEnabled(valid);
-        save->setEnabled(valid && !exporting);
+        updateSaveControls();
         length->setText("Duration   "+stamp(b-a));
         line->update();
     }
@@ -497,9 +619,13 @@ public:
         bool resume = playing && t<media.duration;
         pause();
         position=t;
+        line->reveal(t);
         if (t<line->start || t>=line->end) loop->setChecked(false);
         if (resume) start(loop->isChecked(),true);
         repaintTime();
+    }
+    void updateTuning() {
+        tuning.store({qRound(speed->value()*100),qRound(pitch->value()*100+cents->value())});
     }
     Clip clip(bool apply) const {
         return {media,line->start,line->end,apply ? speed->value() : 1,
@@ -513,16 +639,18 @@ public:
         if (!media.duration) return;
         pause();
         auto c = clip(true);
+        updateTuning();
         if (!range) { c.start=0; c.end=media.duration; c.loop=false; }
         double t = position.load();
         if (resume && !c.loop && t>=c.start && t<c.end) c.start=t;
         position=c.start;
+        line->reveal(c.start);
         playing=true;
         selectionOnly=range;
         playButton->setText("Ⅱ  Pause");
         player=std::jthread([this,c,id=run,deviceId=output->currentData().toString()](std::stop_token token){
             QString error;
-            try { play(c,token,position,volume,deviceId); }
+            try { play(c,token,position,volume,deviceId,tuning); }
             catch (std::exception& e) { error=e.what(); }
             QMetaObject::invokeMethod(this,[this,id,error]{
                 if (id!=run) return;
@@ -530,6 +658,48 @@ public:
                 if (!error.isEmpty()) status->setText(error);
             });
         });
+    }
+    void rememberFile(const QString& path) {
+        QString fullPath=QFileInfo(path).absoluteFilePath();
+        recentFiles.removeIf([&](const QString& saved){
+            return saved.compare(fullPath,Qt::CaseInsensitive)==0;
+        });
+        recentFiles.prepend(fullPath);
+        if (recentFiles.size()>recentLimit) recentFiles.removeLast();
+        if (windowSettings) windowSettings->setValue("recentFiles",recentFiles);
+    }
+    void populateRecentFiles() {
+        recentMenu->clear();
+        if (recentFiles.isEmpty()) {
+            recentMenu->addAction("No recent files")->setEnabled(false);
+            return;
+        }
+        for (const auto& path : recentFiles) {
+            QFileInfo info(path);
+            auto folder=QDir::toNativeSeparators(info.absolutePath());
+            auto label=info.fileName()+"    —    "+recentMenu->fontMetrics().elidedText(folder,Qt::ElideMiddle,260);
+            label=recentMenu->fontMetrics().elidedText(label,Qt::ElideMiddle,560);
+            auto item=recentMenu->addAction(label.replace("&","&&"),this,[this,path]{ load(path); });
+            item->setToolTip(QDir::toNativeSeparators(path));
+        }
+        recentMenu->addSeparator();
+        auto clearAction = new QWidgetAction(recentMenu);
+        clearAction->setText("&Clear Recent Files");
+        auto footer = new QWidget;
+        auto layout = new QHBoxLayout(footer);
+        layout->setContentsMargins(12,8,12,10);
+        auto clear = new QPushButton("Clear Recent Files");
+        clear->setObjectName("clearRecent");
+        clear->setCursor(Qt::PointingHandCursor);
+        layout->addWidget(clear,0,Qt::AlignCenter);
+        footer->setFocusProxy(clear);
+        clearAction->setDefaultWidget(footer);
+        connect(clear,&QPushButton::clicked,clearAction,&QAction::trigger);
+        connect(clearAction,&QAction::triggered,this,[this]{
+            recentFiles.clear();
+            if (windowSettings) windowSettings->remove("recentFiles");
+        });
+        recentMenu->addAction(clearAction);
     }
     void browse() {
         auto path = QFileDialog::getOpenFileName(this,"Open recording",{},"Media (*.mp3 *.wav *.wave *.mp4)");
@@ -543,6 +713,7 @@ public:
             QMessageBox::warning(this,"Cannot open file",e.what());
             return;
         }
+        rememberFile(path);
         pause();
         ++generation;
         scan.request_stop();
@@ -553,19 +724,23 @@ public:
         position=0;
         line->duration=media.duration;
         line->video=media.video;
+        line->cursor=0;
+        clock->setText(stamp(0));
+        line->setView(0,media.duration);
         line->image={};
         line->peaks.clear();
         setRange(0,0);
         name->setText(QFileInfo(path).fileName());
         name->setToolTip(path);
         duration->setText("/  "+stamp(media.duration));
-        status->setText("Drag to select   ·   Click to seek   ·   Space to play or pause");
+        status->setText(media.video ? "Drag to select   ·   Click to seek   ·   Space to play or pause"
+                                    : "Drag to select   ·   Click to seek   ·   Scroll to zoom");
         auto report = [this,id=generation](QString error){
             QMetaObject::invokeMethod(this,[this,id,error]{ if (generation==id) status->setText(error); });
         };
         if (media.audio) scan=std::jthread([this,id=generation,report](std::stop_token stop){
             try {
-                waveform(media,stop,[this,id](Peaks peaks){
+                waveform({media,0,media.duration},stop,[this,id](Peaks peaks){
                     QMetaObject::invokeMethod(this,[this,id,p=std::move(peaks)]() mutable {
                         if (generation==id) { line->peaks=std::move(p); line->update(); }
                     });
@@ -585,22 +760,49 @@ public:
             } catch (std::exception& e) { report(e.what()); }
         });
     }
-    void exportRange() {
-        if (!save->isEnabled()) return;
-        Clip c=clip(effects->isChecked());
+    void updateSaveControls() {
+        fileExport->setEnabled(media.duration>0 && !exporting);
+        selectionExport->setEnabled(once->isEnabled() && !exporting);
+        saveFile->setEnabled(fileExport->isEnabled());
+        save->setEnabled(selectionExport->isEnabled());
+    }
+    struct ExportRequest { Clip clip; QString path; };
+    ExportRequest prepareExport(Scope scope) const {
+        bool whole=scope==Scope::EntireFile;
+        bool apply=effects->isChecked();
+        Clip c=clip(apply);
+        c.loop=false;
+        if (whole) {
+            c.start=0;
+            c.end=media.duration;
+        }
         QFileInfo source(media.path);
         QString ext=media.video?"mp4":source.suffix().toLower()=="mp3"?"mp3":"wav";
+        QString stem=source.completeBaseName();
+        if (!whole) stem+="-clip";
+        if (apply) {
+            auto withSign=[](int n){ return (n>0 ? "+" : "")+QString::number(n); };
+            stem+=QString("_SP%1,ST%2,CT%3").arg(QString::number(c.speed,'f',2),
+                withSign(qRound(pitch->value())),withSign(qRound(cents->value())));
+        } else if (whole) stem+="-copy";
+        return {c,source.absolutePath()+"/"+stem+"."+ext};
+    }
+    void exportAudioVideo(Scope scope) {
+        if (exporting || !media.duration || (scope==Scope::Selection && !save->isEnabled())) return;
+        auto [c,suggested]=prepareExport(scope);
+        bool whole=scope==Scope::EntireFile;
         QStringList filters;
         if (media.video) filters<<"Video (*.mp4)";
         if (media.audio) filters<<"Wave (*.wav)"<<"MP3 (*.mp3)";
-        if (ext=="mp3") filters.move(1,0);
-        QString path=QFileDialog::getSaveFileName(this,"Save selection  ·  "+stamp((c.end-c.start)/c.speed),
-            source.absolutePath()+"/"+source.completeBaseName()+"-clip."+ext,filters.join(";;"));
+        if (suggested.endsWith(".mp3")) filters.move(1,0);
+        QString title=whole ? "Save entire file" : "Save selection";
+        QString path=QFileDialog::getSaveFileName(this,title+"  ·  "+stamp((c.end-c.start)/c.speed),
+            suggested,filters.join(";;"));
         if (path.isEmpty()) return;
         exporting=true;
-        save->setEnabled(false);
+        updateSaveControls();
         cancel->show();
-        status->setText("Saving selection…");
+        status->setText(whole ? "Saving entire file…" : "Saving selection…");
         exporter=std::jthread([this,c,path](std::stop_token stop){
             QString message;
             try {
@@ -609,7 +811,7 @@ public:
             } catch (std::exception& e) { message="Export failed: "+QString::fromUtf8(e.what()); }
             QMetaObject::invokeMethod(this,[this,message]{
                 exporting=false;
-                save->setEnabled(once->isEnabled());
+                updateSaveControls();
                 cancel->hide();
                 status->setText(message);
                 status->setToolTip(message);

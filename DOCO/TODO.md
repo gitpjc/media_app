@@ -1,19 +1,24 @@
+ 
 
-
-Abiity to zoom in on audio files and make the video bigger on video files.  
-
-Verify accuracy of Speed, Semitone and Cent changes
-Ensure no distortion or additional artifacts are being asses to the sound  when we adjust any of those settings. 
-
-
+Anything else I can think of adding or refining?   
 
 WASAPI shared - do I get to change this nywhere, else what is the point of shown it on the screen.   
 
-About menu option.  
-
 Create Inno Setup script with uninstaller option
 
-**DONE**    
+**DONE**   
+
+
+Verify accuracy of Speed, Semitone and Cent changes they are as accurate as possible and ensure no distortion or additional artifacts are being introduced to the sound  when we adjust any of those settings. SOUNDS FINE TO ME 
+
+
+Add a recent files option selection in the menu items.  
+
+Add the ability to zoom in and out on the on audio file waveform image  without having to size the main app window.  
+
+Preserve window size option.   
+
+About menu option.
 
 Create a Favion for the app - shows 6 mockups for me to decide which one I prefer.   
 

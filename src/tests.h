@@ -43,6 +43,47 @@ int testApp(Window& window, const QString& folder) {
         QTemporaryDir settings(folder+"/theme-XXXXXX");
         require(settings.isValid(),"Temporary theme settings");
         auto ini=settings.filePath("test.ini");
+        auto sizeIni=settings.filePath("window.ini");
+        {
+            QSettings prefs(sizeIni,QSettings::IniFormat);
+            Window first(true);
+            first.setAttribute(Qt::WA_DontShowOnScreen);
+            first.restorePreferences(&prefs);
+            auto view=first.menuBar()->actions().at(1)->menu();
+            require(view && view->title()=="&View" && view->actions().contains(first.rememberSize)
+                    && !first.rememberSize->isChecked(),"Remember window size is opt-in under View");
+            first.show();
+            first.rememberSize->trigger();
+            first.resize(1024,680);
+            first.close();
+        }
+        {
+            QSettings prefs(sizeIni,QSettings::IniFormat);
+            Window next(true);
+            next.setAttribute(Qt::WA_DontShowOnScreen);
+            next.restorePreferences(&prefs);
+            next.show();
+            require(next.rememberSize->isChecked() && next.size()==QSize(1024,680),"Restore last closed window size");
+            next.showMaximized();
+            next.close();
+        }
+        {
+            QSettings prefs(sizeIni,QSettings::IniFormat);
+            Window maximized(true);
+            maximized.setAttribute(Qt::WA_DontShowOnScreen);
+            maximized.restorePreferences(&prefs);
+            maximized.show();
+            require(maximized.isMaximized(),"Reopen maximized");
+            maximized.rememberSize->trigger();
+            maximized.close();
+        }
+        {
+            QSettings prefs(sizeIni,QSettings::IniFormat);
+            Window reset(true);
+            reset.restorePreferences(&prefs);
+            require(!reset.rememberSize->isChecked() && !reset.isMaximized() && reset.size()==QSize(1080,730),
+                    "Disabling size memory restores default on next launch");
+        }
         {
             QSettings prefs(ini,QSettings::IniFormat);
             window.restoreTheme(&prefs);
@@ -58,6 +99,45 @@ int testApp(Window& window, const QString& folder) {
             require(window.line->dark && prefs.value("theme").toInt()==1,"Moon restores dark mode");
         }
         window.grab().save(folder+"/empty.png");
+        auto recentIni=settings.filePath("recent.ini");
+        {
+            QSettings prefs(recentIni,QSettings::IniFormat);
+            Window first(true);
+            first.restorePreferences(&prefs);
+            first.populateRecentFiles();
+            require(!first.recentMenu->actions().first()->isEnabled(),"Empty recent files menu");
+            first.load(wave);
+            first.load(movie);
+            first.load(mp3);
+            first.load(wave);
+            require(first.recentFiles.size()==3 && first.recentFiles.first()==QFileInfo(wave).absoluteFilePath(),
+                    "Recent files are distinct and newest first");
+        }
+        {
+            QSettings prefs(recentIni,QSettings::IniFormat);
+            Window next(true);
+            next.restorePreferences(&prefs);
+            next.populateRecentFiles();
+            require(next.recentFiles.size()==3,"Recent files persist across windows");
+            next.recentMenu->actions().at(1)->trigger();
+            require(next.media.path==QFileInfo(mp3).absoluteFilePath() && next.media.path==next.recentFiles.first(),
+                    "Recent menu reopens and promotes a file");
+            next.recentMenu->setAttribute(Qt::WA_DontShowOnScreen);
+            next.recentMenu->popup(QPoint(0,0));
+            QCoreApplication::processEvents();
+            auto clear=next.recentMenu->findChild<QPushButton*>("clearRecent");
+            require(clear && clear->isVisible(),"Clear Recent Files button is visible");
+            next.recentMenu->grab().save(folder+"/recent-dark.png");
+            next.theme->setChecked(false);
+            next.recentMenu->grab().save(folder+"/recent-light.png");
+            clear->click();
+            require(!next.recentMenu->isVisible(),"Clear button closes recent menu");
+            require(next.recentFiles.isEmpty() && !prefs.contains("recentFiles") && QFileInfo::exists(mp3),
+                    "Clear recent files leaves recordings intact");
+            for (int i=0;i<12;++i) next.rememberFile(folder+QString("/clip%1.wav").arg(i));
+            require(next.recentFiles.size()==10 && next.recentFiles.last().endsWith("/clip2.wav"),
+                    "Recent files limited to ten");
+        }
         auto help = window.menuBar()->actions().last()->menu();
         require(help && help->title()=="&Help","Help menu");
         auto shortcuts = help->actions().first();
@@ -70,7 +150,7 @@ int testApp(Window& window, const QString& folder) {
         for (auto key : dialog->findChildren<QLabel*>("shortcutKey")) keys << key->text();
         require(!keys.contains("I"),"Removed former Set start shortcut");
         require(!keys.contains("O"),"Removed former Set end shortcut");
-        for (auto key : {"Space","Home","End","S","E","Ctrl+O","Ctrl+Shift+S","F1","Esc"})
+        for (auto key : {"Space","Home","End","S","E","Ctrl+O","Ctrl+S","Ctrl+Shift+S","F1","Esc"})
             require(keys.contains(key),qPrintable(QString("Listed shortcut ")+key));
         dialog->grab().save(folder+"/shortcuts.png");
         QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
@@ -156,7 +236,11 @@ int testApp(Window& window, const QString& folder) {
         checkReset("Cents",1.5,-3,0);
         checkReset("All",1,0,0);
         require(window.pitch->suffix().isEmpty() && window.cents->suffix().isEmpty(),"Numeric pitch fields");
+        using Scope=Window::Scope;
+        require(!window.saveFile->isEnabled() && !window.fileExport->isEnabled(),"Full export requires a file");
         window.load(wave);
+        require(window.saveFile->isEnabled() && window.fileExport->isEnabled() && !window.save->isEnabled(),
+                "Full export available without selection");
         window.in->setCurrentSection(QDateTimeEdit::SecondSection);
         window.in->stepUp();
         require(window.line->start==1 && window.line->end==window.media.duration,
@@ -184,6 +268,47 @@ int testApp(Window& window, const QString& folder) {
         };
         require(waitUntil([&]{ return !window.line->peaks.empty(); }),"Waveform");
         window.grab().save(folder+"/wave.png");
+        auto timeline=window.line;
+        auto originalSize=window.size();
+        window.seek(1.5);
+        window.zoomIn->click();
+        require(timeline->visible==1.5 && timeline->offset==0.75 && timeline->pan->isVisible(),
+                "Zoom button anchors the playhead");
+        require(std::abs(timeline->at(timeline->x(1.25))-1.25)<0.002,"Zoomed timeline maps time to pixels");
+        timeline->pan->setValue(timeline->pan->maximum());
+        require(timeline->offset==1.5 && timeline->at(timeline->width()-18)==3,"Pan reaches file end");
+        window.zoomOut->click();
+        require(!timeline->zoomed() && timeline->offset==0,"Zoom out restores full waveform");
+        QPointF pointer(18+(timeline->width()-36)/4,60);
+        double focus=timeline->at(int(pointer.x()));
+        QWheelEvent wheel(pointer,pointer,{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(timeline,&wheel);
+        require(timeline->zoomed() && std::abs(timeline->at(int(pointer.x()))-focus)<1e-6,
+                "Wheel zoom keeps pointer time fixed");
+        for (int i=0;i<3;++i) window.zoomIn->click();
+        QCoreApplication::processEvents();
+        window.grab().save(folder+"/zoom-16x.png");
+        require(window.zoomLevel->text()=="16×" && window.zoomLevel->width()==window.zoomLevel->sizeHint().width(),
+                "Zoom label fits its text at 16x");
+        for (int i=0;i<8 && window.zoomIn->isEnabled();++i) window.zoomIn->click();
+        require(waitUntil([&]{ return timeline->detail.size()==2400; }),"Decode 50 ms of waveform detail");
+        require(window.size()==originalSize && timeline->start==1 && timeline->end==2 &&
+                window.position==1.5,"Zoom preserves window, selection and playback position");
+        window.grab().save(folder+"/zoom.png");
+        window.playing=true;
+        window.position=1.53;
+        window.repaintTime();
+        require(waitUntil([&]{ return !timeline->detail.empty() && timeline->detailEnd>1.7; }),
+                "Detailed playback decodes ahead");
+        int cachedView=window.viewId;
+        window.position=1.59;
+        window.repaintTime();
+        require(window.viewId==cachedView && timeline->containsTime(1.59),"Playback reuses waveform detail");
+        window.playing=false;
+        window.seek(1.5);
+        window.fit->click();
+        require(!timeline->zoomed() && !timeline->pan->isVisible() && timeline->detail.empty() &&
+                window.clip(false).start==1 && window.clip(false).end==2,"Fit preserves source selection");
         auto measure = [&](Clip clip) {
             int samples=0, crossings=0, first=-1, last=-1;
             float previous=0;
@@ -205,6 +330,29 @@ int testApp(Window& window, const QString& folder) {
             return std::pair(samples,hz);
         };
         require(measure(c).first==48000,"Exact PCM sample count");
+        window.speed->setValue(0.75);
+        window.pitch->setValue(-2);
+        window.cents->setValue(15);
+        window.loop->setChecked(true);
+        auto plain=window.prepareExport(Scope::EntireFile);
+        require(plain.path.endsWith("source-copy.wav") && !plain.clip.changed(),"Unchecked export omits settings");
+        window.effects->setChecked(true);
+        auto full=window.prepareExport(Scope::EntireFile);
+        auto selection=window.prepareExport(Scope::Selection);
+        require(full.path.endsWith("source_SP0.75,ST-2,CT+15.wav") && !full.clip.loop &&
+                selection.path.endsWith("source-clip_SP0.75,ST-2,CT+15.wav") &&
+                selection.clip.start==1 && selection.clip.end==2 && window.loop->isChecked(),
+                "Export names and selection independence");
+        saveClip(full.clip,full.path,{});
+        auto complete=inspect(full.path);
+        auto [fullFrames,fullHz]=measure({complete,0,complete.duration});
+        require(fullFrames==192000 && std::abs(1200*std::log2(fullHz/(440*std::exp2(-1.85/12))))<0.5,
+                "Full WAV export applies speed, semitones and cents");
+        window.loop->setChecked(false);
+        window.effects->setChecked(false);
+        window.speed->setValue(1);
+        window.pitch->setValue(0);
+        window.cents->setValue(0);
         bool refused=false;
         try { saveClip(c,wave,{}); } catch (const std::exception&) { refused=true; }
         require(refused && inspect(wave).duration==3,"Protect the original file");
@@ -224,10 +372,41 @@ int testApp(Window& window, const QString& folder) {
         require(std::abs(measure(c).second-452.893)<1.31,"50 cent shift");
         c.semitones=12;
         require(std::abs(measure(c).second-880)<2.54,"Octave shift");
+        auto combined=c;
+        combined.speed=0.8;
+        combined.semitones=-3.17;
+        saveClip(combined,folder+"/adjusted.wav",{});
+        auto adjusted=inspect(folder+"/adjusted.wav");
+        auto [adjustedFrames,adjustedHz]=measure({adjusted,0,adjusted.duration});
+        double expectedHz=440*std::exp2(combined.semitones/12);
+        require(adjustedFrames==60000 && std::abs(1200*std::log2(adjustedHz/expectedHz))<0.5,
+                "WAV export retains combined speed and pitch");
         c.media=inspect(mp3);
         saveClip(c,folder+"/cut.mp3",{});
         require(std::abs(inspect(folder+"/cut.mp3").duration-1)<0.1,"MP3 round trip");
+        window.load(mp3);
+        window.effects->setChecked(true);
+        require(window.prepareExport(Scope::EntireFile).path.endsWith("source_SP1.00,ST0,CT0.mp3"),
+                "Neutral checked settings appear in MP3 name");
+        window.speed->setValue(1.25);
+        window.pitch->setValue(3);
+        window.cents->setValue(-25);
+        auto wholeMp3=window.prepareExport(Scope::EntireFile);
+        saveClip(wholeMp3.clip,wholeMp3.path,{});
+        require(wholeMp3.path.endsWith("source_SP1.25,ST+3,CT-25.mp3") &&
+                std::abs(inspect(wholeMp3.path).duration-2.4)<0.06,"Full MP3 export with signed settings");
+        window.zoomIn->click();
         window.load(movie);
+        auto wholeMovie=window.prepareExport(Scope::EntireFile);
+        saveClip(wholeMovie.clip,wholeMovie.path,{});
+        auto exportedMovie=inspect(wholeMovie.path);
+        require(wholeMovie.path.endsWith("media_SP1.25,ST+3,CT-25.mp4") && exportedMovie.video &&
+                exportedMovie.audio && std::abs(exportedMovie.duration-2.4)<0.08,"Full MP4 export with audio");
+        window.speed->setValue(1);
+        window.pitch->setValue(0);
+        window.cents->setValue(0);
+        window.effects->setChecked(false);
+        require(!window.zoomIn->isVisible() && !timeline->zoomed(),"Opening video clears audio zoom");
         require(waitUntil([&]{ return !window.line->image.isNull(); }),"Video preview");
         auto initial=window.line->image.cacheKey();
         window.seek(2.25);
@@ -253,6 +432,17 @@ int testApp(Window& window, const QString& folder) {
         window.output->setCurrentIndex(0);
         window.start(false);
         require(waitUntil([&]{ return window.position>0.05; }),"Default playback starts");
+        int playbackRun=window.run;
+        window.speed->setValue(0.75);
+        window.pitch->setValue(3);
+        window.cents->setValue(-21);
+        require(waitUntil([&]{return window.tuning.load()==Tuning{75,279} && window.position>0.4;}) &&
+                window.run==playbackRun && window.playing,"Live tuning keeps the playback session open");
+        window.speed->setValue(1);
+        window.pitch->setValue(0);
+        window.cents->setValue(0);
+        require(waitUntil([&]{return window.tuning.load()==Tuning{100,0} && window.position>0.62;}) &&
+                window.run==playbackRun && window.playing,"Reset live tuning without restarting playback");
         double before=window.position.load();
         window.output->setCurrentIndex(1);
         require(!window.output->currentData().toString().isEmpty() && window.position>=before &&

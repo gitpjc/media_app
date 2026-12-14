@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueSlice VERSION 0.8.0 LANGUAGES CXX RC)
+project(CueSlice VERSION 0.13.1 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 set(deps "${CMAKE_SOURCE_DIR}/build/deps")
@@ -32,3 +32,12 @@ add_custom_command(TARGET CueSlice POST_BUILD
 enable_testing()
 add_test(NAME smoke COMMAND CueSlice --test)
 set_tests_properties(smoke PROPERTIES TIMEOUT 45)
+
+add_executable(AudioCheck tests/audio_check.cpp src/media.cpp)
+target_include_directories(AudioCheck PRIVATE src "${ff}/include")
+target_link_directories(AudioCheck PRIVATE "${ff}/lib")
+target_link_libraries(AudioCheck PRIVATE Qt6::Gui SoundTouch avformat avcodec avutil swresample swscale)
+target_compile_options(AudioCheck PRIVATE /utf-8 /permissive-)
+add_test(NAME audio_quality COMMAND AudioCheck)
+set_tests_properties(audio_quality PROPERTIES ENVIRONMENT_MODIFICATION
+    "PATH=path_list_prepend:${CMAKE_SOURCE_DIR}/dist")

@@ -7,6 +7,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <thread>
 #include <QCoreApplication>
 #include <QProcess>
@@ -33,6 +34,7 @@ struct Output {
     UINT32 capacity = 0;
     HANDLE event = nullptr;
     int64_t written = 0;
+    bool started = false;
     static constexpr int rate = 48000;
     explicit Output(const QString& id) {
         ComPtr<IMMDeviceEnumerator> devices;
@@ -61,14 +63,20 @@ struct Output {
         verify(client->GetCurrentPadding(&frames));
         return frames;
     }
+    void start() {
+        if (started) return;
+        verify(client->Start());
+        started=true;
+    }
     void write(const float* data, UINT32 count, float volume) {
         BYTE* buffer;
         verify(renderer->GetBuffer(count, &buffer));
         auto samples = reinterpret_cast<float*>(buffer);
         for (UINT32 i=0; i<count*2; ++i) samples[i]=data[i]*volume;
         verify(renderer->ReleaseBuffer(count, 0));
-        if (!written) verify(client->Start());
         written += count;
+        // Prime the endpoint before starting, including for small DSP blocks.
+        if (!started && written>=std::min<UINT32>(capacity,rate/50)) start();
     }
 };
 }
@@ -99,7 +107,8 @@ std::vector<AudioDevice> audioDevices() {
 }
 
 void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
-          const std::atomic<float>& volume, const QString& deviceId) {
+          const std::atomic<float>& volume, const QString& deviceId,
+          const std::atomic<Tuning>& tuning) {
     if (!c.media.audio) {
         do {
             auto begin = std::chrono::steady_clock::now();
@@ -113,38 +122,79 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
         return;
     }
     Output device(deviceId);
-    int64_t cycle = 0;
+    // A new setting can be queued while Windows is still playing the previous one.
+    struct Segment { int64_t frame; double start, speed; };
+    std::deque<Segment> clock;
     auto update = [&] {
         UINT32 pending = device.queued();
         auto played = device.written - pending;
-        if (cycle) played %= cycle;
-        time = std::min(c.end, c.start + played * c.speed / device.rate);
+        while (clock.size()>1 && clock[1].frame<=played) clock.pop_front();
+        const auto& s=clock.front();
+        time = std::min(c.end, s.start + (played-s.frame)*s.speed/device.rate);
         return device.capacity - pending;
     };
-    auto send = [&](const float* data, int count) {
-        while (count && !stop.stop_requested()) {
-            int n = std::min<int>(count, update());
-            if (!n) {
-                WaitForSingleObject(device.event, 25);
-                continue;
+    std::vector<float> cache, transition;
+    Tuning active=tuning.load();
+    Clip part=c;
+    while (!stop.stop_requested()) {
+        Tuning requested=tuning.load();
+        if (requested!=active) cache.clear();
+        active=requested;
+        part.speed=active.percent/100.;
+        part.semitones=active.cents/100.;
+        int64_t first=device.written;
+        clock.push_back({first,part.start,part.speed});
+        std::stop_source decode;
+        std::stop_callback cancel(stop,[&]{ decode.request_stop(); });
+        bool cacheLoop=c.loop && part.start==c.start && (c.end-c.start)/part.speed<=4;
+        // Keep the device open. Blend the next 5 ms of the old render with
+        // the new one at the same source position, before writing to WASAPI.
+        constexpr int fade=Output::rate/200;
+        auto send = [&](const float* data,int count) {
+            while (count && !decode.stop_requested()) {
+                int n=std::min<int>(count,update());
+                if (!n) {
+                    WaitForSingleObject(device.event,25);
+                    continue;
+                }
+                if (transition.empty() && count>=fade && tuning.load()!=active && device.written>first) {
+                    transition.assign(data,data+2*fade);
+                    decode.request_stop();
+                    return;
+                }
+                if (!transition.empty()) {
+                    int index=int(device.written-first);
+                    int total=int(transition.size()/2);
+                    n=std::min(n,total-index);
+                    float* mix=transition.data()+2*index;
+                    for (int i=0;i<n*2;++i) {
+                        float weight=float(index+i/2+1)/total;
+                        mix[i]+=weight*(data[i]-mix[i]);
+                    }
+                    device.write(mix,n,volume.load());
+                    if (index+n==total) transition.clear();
+                } else device.write(data,n,volume.load());
+                data+=n*2;
+                count-=n;
             }
-            device.write(data, n, volume.load());
-            data += n * 2;
-            count -= n;
-        }
-    };
-    // Retain at most four seconds of processed stereo for short repeated selections.
-    std::vector<float> cache;
-    bool cacheLoop = c.loop && (c.end - c.start) / c.speed <= 4;
-    do {
-        if (cycle && cacheLoop) send(cache.data(), int(cache.size() / 2));
-        else audioBlocks(c, device.rate, 2, stop, [&](const float* p, int n) {
-            if (cacheLoop) cache.insert(cache.end(), p, p + 2 * n);
-            send(p, n);
+        };
+        if (!cache.empty()) send(cache.data(),int(cache.size()/2));
+        else audioBlocks(part,device.rate,2,decode.get_token(),[&](const float* p,int n){
+            if (cacheLoop) cache.insert(cache.end(),p,p+2*n);
+            send(p,n);
         });
-        if (!device.written && !stop.stop_requested()) throw std::runtime_error("No audio in this selection.");
-        if (c.loop && !cycle) cycle = device.written;
-    } while (c.loop && !stop.stop_requested());
+        if (stop.stop_requested()) return;
+        if (device.written==first) throw std::runtime_error("No audio in this selection.");
+        if (decode.stop_requested()) {
+            cache.clear();
+            part.start+=(device.written-first)*part.speed/device.rate;
+            if (part.start<c.end-0.001) continue;
+        }
+        if (!c.loop) break;
+        transition.clear();
+        part.start=c.start;
+    }
+    if (!stop.stop_requested()) device.start();
     while (!stop.stop_requested() && update() < device.capacity) WaitForSingleObject(device.event, 20);
     if (!stop.stop_requested()) time = c.end;
 }

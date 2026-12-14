@@ -1,5 +1,53 @@
 [
   {
+    "version": "0.13.1",
+    "changedAt": "2026-12-14T22:09:15+11:00",
+    "summary": "Updated the order and labels of export filename settings.",
+    "details": "Full files and selections now use SP for speed, ST for semitones and CT for cents, in that order, when Apply speed and pitch on save is enabled."
+  },
+  {
+    "version": "0.13.0",
+    "changedAt": "2026-12-14T22:05:19+11:00",
+    "summary": "Added Save entire file and descriptive export filenames.",
+    "details": "Use Ctrl+S to save the full recording regardless of selection. Ctrl+Shift+S still saves the selection. When Apply speed and pitch on save is checked, both suggested filenames include the semitones (P), speed multiplier (S) and cents (C)."
+  },
+  {
+    "version": "0.12.0",
+    "changedAt": "2026-12-14T21:31:32+11:00",
+    "summary": "Improved speed and pitch accuracy and reduced clipping during processing.",
+    "details": "Combined SoundTouch time stretching with band-limited pitch resampling. Added linked stereo peak protection and matching end context for sustained tones. Live adjustments keep WASAPI open and crossfade settings. Added repeatable audio accuracy, stereo, export and live playback checks."
+  },
+  {
+    "version": "0.11.1",
+    "changedAt": "2026-12-14T21:20:14+11:00",
+    "summary": "Made Clear Recent Files a distinct button.",
+    "details": "The Recent Files menu now ends with a centred, outlined button that highlights on hover or keyboard focus."
+  },
+  {
+    "version": "0.11.0",
+    "changedAt": "2026-12-14T21:16:51+11:00",
+    "summary": "Added Recent Files to the File menu.",
+    "details": "Reopen up to ten recent recordings, newest first. The list is saved locally. Clear Recent Files removes the list without deleting any recordings."
+  },
+  {
+    "version": "0.10.1",
+    "changedAt": "2026-12-14T21:09:32+11:00",
+    "summary": "Reduced the gaps around the waveform zoom level.",
+    "details": "The zoom label now fits its text between the minus and plus buttons, keeping the surrounding header spacing unchanged."
+  },
+  {
+    "version": "0.10.0",
+    "changedAt": "2026-12-14T21:01:18+11:00",
+    "summary": "Added zoom and panning to audio waveforms.",
+    "details": "Use + and − or the mouse wheel to zoom without resizing the window. Pan with the horizontal scrollbar and use Fit to return to the full recording. CueSlice decodes finer waveform detail for the visible interval and keeps selection times unchanged."
+  },
+  {
+    "version": "0.9.0",
+    "changedAt": "2026-12-14T20:52:26+11:00",
+    "summary": "Added Remember window size to the View menu.",
+    "details": "Enable this option to restore the last window size or maximized state. Turn it off to reopen at the default size. The preference is stored locally in CueSlice.ini."
+  },
+  {
     "version": "0.8.0",
     "changedAt": "2026-12-14T20:47:35+11:00",
     "summary": "Added About CueSlice to the Help menu.",

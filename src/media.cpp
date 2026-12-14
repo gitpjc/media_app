@@ -8,6 +8,7 @@
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
@@ -96,6 +97,90 @@ struct Decoder {
         }
     }
 };
+
+// Look ahead one 5 ms block. Both channels share a continuous gain envelope.
+// Each block's start and end gains are bounded by its own safe peak gain.
+class PeakGuard {
+    const Samples& send;
+    int channels, block;
+    std::vector<float> pending, next;
+    float gain = 1, limit = 1;
+    void advance() {
+        float peak=0;
+        for (float x : next) peak=std::max(peak,std::abs(x));
+        float nextLimit=peak>0.9999f ? 0.9999f/peak : 1.f;
+        if (!pending.empty()) {
+            int frames=int(pending.size())/channels;
+            float end=std::min({limit,nextLimit,gain+(1-gain)*0.05f});
+            if (gain!=1 || end!=1) {
+                for (int i=0;i<frames;++i) {
+                    float g=gain+(end-gain)*(i+1)/frames;
+                    for (int ch=0;ch<channels;++ch) pending[i*channels+ch]*=g;
+                }
+            }
+            send(pending.data(),frames);
+            gain=end;
+        } else gain=nextLimit;
+        limit=nextLimit;
+        pending.swap(next);
+        next.clear();
+    }
+public:
+    PeakGuard(const Samples& output,int rate,int ch)
+        :send(output),channels(ch),block(std::max(1,rate/200)*ch) {}
+    void put(const float* data,int frames) {
+        int left=frames*channels;
+        while (left>0) {
+            int n=std::min(block-int(next.size()),left);
+            next.insert(next.end(),data,data+n);
+            data+=n;
+            left-=n;
+            if (next.size()==size_t(block)) advance();
+        }
+    }
+    void finish() {
+        if (!next.empty()) advance();
+        if (!pending.empty()) advance();
+    }
+};
+
+// SoundTouch flushes with silence. For a sustained periodic ending, supply
+// matching in-range cycles as filter context instead. Never borrow audio from
+// outside the selection or repeat a transient that has no close match.
+class EndContext {
+    int channels, window;
+    std::vector<float> tail;
+public:
+    EndContext(int rate,int ch): channels(ch),window(std::max(1,rate/100)*ch) {}
+    void append(const float* data,int frames) {
+        int count=frames*channels;
+        if (count>=5*window) tail.assign(data+count-5*window,data+count);
+        else {
+            if (tail.size()+count>size_t(10*window)) tail.erase(tail.begin(),tail.end()-5*window);
+            tail.insert(tail.end(),data,data+count);
+        }
+    }
+    void finish(soundtouch::SoundTouch& fx) {
+        if (tail.size()<size_t(window*2)) return;
+        auto end=tail.data()+tail.size();
+        double power=0;
+        for (int i=1;i<=window;++i) power+=end[-i]*end[-i];
+        if (power<window*1e-9) return;
+        double best=power*0.0025;
+        int period=0;
+        int maximum=std::min(4*window,int(tail.size())-window);
+        for (int lag=window;lag<=maximum;lag+=channels) {
+            double error=0;
+            for (int i=1;i<=window && error<best;++i) {
+                double d=end[-i]-end[-i-lag];
+                error+=d*d;
+            }
+            if (error<best) { best=error; period=lag; }
+        }
+        if (period) for (int i=0;i<9*window;i+=period)
+            fx.putSamples(end-period,period/channels);
+    }
+};
 }
 
 Media inspect(const QString& path) {
@@ -126,12 +211,53 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
     auto release = [](SwrContext* p){ swr_free(&p); };
     std::unique_ptr<SwrContext, decltype(release)> swr(raw, release);
     check(swr_init(raw));
+    // Stretch without changing pitch, then apply a band-limited rate change.
+    // Compensate tempo using the same rational ratio as the resampler.
+    PeakGuard guard(send,rate,channels);
+    EndContext context(rate,channels);
+    auto ratio = av_d2q(std::exp2(c.semitones/12),250000);
+    SwrContext* pitch = nullptr;
+    if (c.semitones!=0) {
+        int mult=std::max(1,rate/ratio.den);
+        check(swr_alloc_set_opts2(&pitch,&layout,AV_SAMPLE_FMT_FLT,ratio.den*mult,
+            &layout,AV_SAMPLE_FMT_FLT,ratio.num*mult,0,nullptr));
+    }
+    std::unique_ptr<SwrContext, decltype(release)> transposer(pitch, release);
+    if (pitch) {
+        check(av_opt_set_int(pitch,"filter_size",64,0));
+        check(swr_init(pitch));
+    }
+    std::vector<float> shifted;
+    int64_t inputCount=0,outputCount=0;
+    auto deliver = [&](const float* data,int count){
+        int64_t remaining=std::llround(inputCount/c.speed)-outputCount;
+        int n=int(std::min<int64_t>(count,remaining));
+        if (n>0) { guard.put(data,n); outputCount+=n; }
+    };
+    auto transpose = [&](const float* data,int count){
+        if (!pitch) {
+            deliver(data,count);
+            return;
+        }
+        int size=swr_get_out_samples(pitch,count);
+        check(size);
+        shifted.resize(size_t(size+1)*channels);
+        auto out=reinterpret_cast<uint8_t*>(shifted.data());
+        auto in=reinterpret_cast<const uint8_t*>(data);
+        int n=swr_convert(pitch,&out,size+1,data ? &in : nullptr,count);
+        check(n);
+        deliver(shifted.data(),n);
+    };
     soundtouch::SoundTouch fx;
     if (c.changed()) {
         fx.setSampleRate(rate);
         fx.setChannels(channels);
-        fx.setTempo(c.speed);
-        fx.setPitchSemiTones(c.semitones);
+        fx.setTempo(c.speed/av_q2d(ratio));
+        fx.setSetting(SETTING_SEEKWINDOW_MS,40);
+        fx.setSetting(SETTING_SEQUENCE_MS,90);
+        fx.setSetting(SETTING_OVERLAP_MS,10);
+        // SoundTouch's rate stays at unity. The pitch resampler filters instead.
+        fx.setSetting(SETTING_USE_AA_FILTER,0);
     }
     std::vector<float> converted, processed(4096 * channels);
     auto emitSamples = [&](const float* data, int count) {
@@ -139,9 +265,16 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
             if (count) send(data, count);
             return;
         }
-        if (count) fx.putSamples(data, count);
-        else fx.flush();
-        while (auto n = fx.receiveSamples(processed.data(), 4096)) send(processed.data(), n);
+        inputCount+=count;
+        if (count) {
+            context.append(data,count);
+            fx.putSamples(data,count);
+        } else {
+            context.finish(fx);
+            fx.flush();
+        }
+        while (auto n = fx.receiveSamples(processed.data(), 4096)) transpose(processed.data(), n);
+        if (!count) transpose(nullptr,0);
     };
     auto convert = [&](const uint8_t** data, int frames) {
         int size = swr_get_out_samples(raw, frames);
@@ -172,18 +305,25 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
     if (!stop.stop_requested()) {
         convert(nullptr, 0);
         emitSamples(nullptr, 0);
+        guard.finish();
     }
 }
 
-void waveform(const Media& m, std::stop_token stop, std::function<void(Peaks)> publish) {
-    Peaks peaks(8192);
+void waveform(const Clip& clip, std::stop_token stop, std::function<void(Peaks)> publish) {
+    const auto& m = clip.media;
+    auto frames = std::llround(clip.end*m.rate) - std::llround(clip.start*m.rate);
+    if (frames <= 0) return;
+    Peaks peaks(size_t(std::min(8192LL,frames)));
+    double scale = double(peaks.size()) / frames;
     int64_t sample = 0;
     auto next = std::chrono::steady_clock::now();
-    audioBlocks({m, 0, m.duration}, m.rate, m.channels, stop, [&](const float* p, int n) {
-        double scale = peaks.size() / (m.rate * m.duration);
+    audioBlocks(clip, m.rate, m.channels, stop, [&](const float* p, int n) {
         for (int i = 0; i < n; ++i, ++sample) {
             auto& peak = peaks[std::min(peaks.size() - 1, size_t(sample * scale))];
-            for (int j = 0; j < m.channels; ++j) peak = std::max(peak, std::abs(*p++));
+            for (int j = 0; j < m.channels; ++j, ++p) {
+                peak.low = std::min(peak.low,*p);
+                peak.high = std::max(peak.high,*p);
+            }
         }
         auto now = std::chrono::steady_clock::now();
         if (now >= next) {
