@@ -1,4 +1,7 @@
- 
+
+Add ability to do drills on a repating loop where I can get the speed to increment up 1 value after x repeats at a each speed to a max of normal speed. These settings should be configurable and also saved into the JSON file if that functionality is enabled when we save the file
+
+ Add ability to save a meta file in JSON format that will allow me to open a file with those specific setting set I was previously using in the app.
 
 Anything else I can think of adding or refining?   
 
@@ -8,6 +11,7 @@ Create Inno Setup script with uninstaller option
 
 **DONE**   
 
+Using speed and Semitone/Cent changes together works fine.  
 
 Verify accuracy of Speed, Semitone and Cent changes they are as accurate as possible and ensure no distortion or additional artifacts are being introduced to the sound  when we adjust any of those settings. SOUNDS FINE TO ME 
 
