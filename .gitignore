@@ -1,0 +1,35 @@
+# Local CMake and Qt Creator builds
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/CMakeUserPresets.json
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+**/compile_commands.json
+**/Testing/Temporary/
+*.user
+*.user.*
+/.qtcreator/
+
+# Visual Studio and native build products
+.vs/
+*.suo
+*.VC.db
+*.VC.opendb
+*.obj
+*.pdb
+*.ilk
+*.pch
+*.tlog
+
+# Local dependencies, staging, and generated test data
+/vcpkg_installed/
+/dist/
+/scratch/
+/tests/generated/
+
+# Windows Explorer
+Thumbs.db
+Desktop.ini

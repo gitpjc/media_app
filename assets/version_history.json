@@ -1,0 +1,14 @@
+[
+  {
+    "version": "0.0.2",
+    "changedAt": "2026-12-14T17:11:13+11:00",
+    "summary": "Added the Windows audio output comparison to the CueSlice plan.",
+    "details": "Compared WASAPI Shared, WASAPI Exclusive and ASIO4ALL. Documented the shared-mode default, optional ASIO support, proposed audio settings and how to test latency and dropouts separately from selection accuracy."
+  },
+  {
+    "version": "0.0.1",
+    "changedAt": "2026-12-14T16:58:07+11:00",
+    "summary": "Documented the proposed CueSlice Windows 11 app and added Git exclusions.",
+    "details": "Added the technology rationale, playback and selection workflow, supported format targets, export design, memory strategy and validation plan. Configured Git exclusions for Qt, CMake, Visual Studio and generated test data. No application code was added."
+  }
+]
