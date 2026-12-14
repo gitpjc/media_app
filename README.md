@@ -1,4 +1,4 @@
-# CueSlice 0.13.1
+# CueSlice 0.13.4
 
 Use **Save entire file** (Ctrl+S) for the full recording, even when part of it is selected. **Save selection** (Ctrl+Shift+S) exports only the marked range. Both open a Save As dialog and protect the original.
 

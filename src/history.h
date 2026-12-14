@@ -1,8 +1,9 @@
 #pragma once
 #include <QtWidgets>
+#include "rounded.h"
 
 // The card's labels, rather than the empty button caption, determine its height.
-class ReleaseCard : public QPushButton {
+class ReleaseCard : public Rounded<QPushButton> {
 public:
     ReleaseCard() {
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);

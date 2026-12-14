@@ -1,5 +1,23 @@
 [
   {
+    "version": "0.13.4",
+    "changedAt": "2026-12-14T23:16:44+11:00",
+    "summary": "Made rounded control outlines thicker and more even.",
+    "details": "Replaced thin strokes with filled two-pixel borders around the export checkbox, Clear Recent Files and other rounded controls. Added a live Windows rendering check and stricter corner coverage tests."
+  },
+  {
+    "version": "0.13.3",
+    "changedAt": "2026-12-14T23:08:36+11:00",
+    "summary": "Smoothed rounded borders in light and dark mode.",
+    "details": "Draw each outline as one continuous curve aligned to the display scale. This includes Apply speed and pitch on save, Clear Recent Files, playback controls, shortcut keys and version cards."
+  },
+  {
+    "version": "0.13.2",
+    "changedAt": "2026-12-14T23:02:12+11:00",
+    "summary": "Made the Apply speed and pitch on save checkbox easier to see.",
+    "details": "Added a larger outlined box, a contrasting tick, a bolder label and a highlighted background in both themes."
+  },
+  {
     "version": "0.13.1",
     "changedAt": "2026-12-14T22:09:15+11:00",
     "summary": "Updated the order and labels of export filename settings.",

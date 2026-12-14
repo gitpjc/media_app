@@ -1,4 +1,46 @@
 #pragma once
+// Inspect real top-level windows without including any neighbouring desktop pixels.
+int checkLiveBorders(Window& window) {
+    QString folder=qApp->applicationDirPath()+"/../build/native/fixtures/";
+    QDir().mkpath(folder);
+    auto capture=[folder](QWidget* widget,QString name) {
+        QWidget* top=widget->window();
+        HWND handle=reinterpret_cast<HWND>(top->winId());
+        RECT rect{};
+        GetClientRect(handle,&rect);
+        HDC dc=GetDC(handle);
+        HDC memory=CreateCompatibleDC(dc);
+        HBITMAP bitmap=CreateCompatibleBitmap(dc,rect.right,rect.bottom);
+        auto original=SelectObject(memory,bitmap);
+        bool ok=PrintWindow(handle,memory,PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        SelectObject(memory,original);
+        auto frame=QImage::fromHBITMAP(bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(handle,dc);
+        if (!ok || frame.isNull()) { qApp->exit(2); return; }
+        double scale=top->devicePixelRatioF();
+        QRect crop(widget->mapTo(top,QPoint())*scale,widget->size()*scale);
+        auto image=frame.copy(crop.adjusted(-5,-5,5,5).intersected(frame.rect()));
+        image.save(folder+name+".png");
+        image.scaledToWidth(image.width()*5,Qt::FastTransformation).save(folder+name+"-5x.png");
+    };
+    window.activateWindow();
+    window.effects->setFocus();
+    QTimer::singleShot(600,&window,[&]{
+        capture(window.effects,"live-effects");
+        window.rememberFile(folder+"source.wav");
+        window.recentMenu->popup(window.mapToGlobal(QPoint(30,60)));
+    });
+    QTimer::singleShot(1200,&window,[&]{
+        auto button=window.recentMenu->findChild<QPushButton*>("clearRecent");
+        if (!button || !button->isVisible()) { qApp->exit(3); return; }
+        capture(button,"live-recent");
+        window.recentMenu->close();
+        window.close();
+    });
+    return qApp->exec();
+}
 // Build verification uses only local, synthetic test signals.
 int testApp(Window& window, const QString& folder) {
     QDir().mkpath(folder);
@@ -8,6 +50,39 @@ int testApp(Window& window, const QString& folder) {
     auto require = [&](bool ok,const char* message) {
         if (!ok) throw std::runtime_error(message);
         result<<"PASS "<<message<<Qt::endl;
+    };
+    auto checkCorners = [&](QWidget* widget,QString name) {
+        for (int percent : {100,125,150,200}) {
+            double scale=percent/100.;
+            QImage image(widget->size()*scale,QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(scale);
+            image.fill(widget->window()->palette().window().color());
+            widget->render(&image);
+            // Sample each corner along the arc, allowing for antialiasing.
+            const double radius=9*scale;
+            const double center=radius-0.5*qRound(2*scale);
+            const int accent=widget->palette().highlight().color().green();
+            bool continuous=true;
+            for (int step=0;step<=16;++step) {
+                double angle=step*std::acos(-1.)/32;
+                double x=radius-center*std::cos(angle);
+                double y=radius-center*std::sin(angle);
+                for (bool right : {false,true}) for (bool bottom : {false,true}) {
+                    int closest=255;
+                    for (int i=int(x)-1;i<=int(x)+1;++i) for (int j=int(y)-1;j<=int(y)+1;++j) {
+                        if (i<0 || j<0 || std::hypot(i+0.5-x,j+0.5-y)>1.1) continue;
+                        int px=right ? image.width()-1-i : i;
+                        int py=bottom ? image.height()-1-j : j;
+                        closest=std::min(closest,std::abs(image.pixelColor(px,py).green()-accent));
+                    }
+                    continuous &= closest<24;
+                }
+            }
+            require(continuous,qPrintable(name+" continuous corners at "+QString::number(percent)+"%"));
+            auto corner=image.copy(0,0,12*percent/100,12*percent/100);
+            corner.scaled(192,192,Qt::IgnoreAspectRatio,Qt::FastTransformation)
+                .save(folder+"/"+name+QString::number(percent)+".png");
+        }
     };
     auto fixture = [&](QString name,QStringList options) {
         QString path=folder+"/"+name;
@@ -99,6 +174,21 @@ int testApp(Window& window, const QString& folder) {
             require(window.line->dark && prefs.value("theme").toInt()==1,"Moon restores dark mode");
         }
         window.grab().save(folder+"/empty.png");
+        for (bool dark : {true,false}) {
+            window.theme->setChecked(dark);
+            QString prefix=folder+(dark ? "/effects-dark" : "/effects-light");
+            window.effects->setAttribute(Qt::WA_UnderMouse,true);
+            checkCorners(window.effects,dark ? "effects-dark" : "effects-light");
+            auto off=window.effects->grab();
+            off.save(prefix+"-off.png");
+            window.effects->click();
+            auto on=window.effects->grab();
+            on.save(prefix+"-on.png");
+            require(window.effects->isChecked() && off.toImage()!=on.toImage(),"Export checkbox visibly toggles");
+            window.effects->setAttribute(Qt::WA_UnderMouse,false);
+            window.effects->click();
+        }
+        window.theme->setChecked(true);
         auto recentIni=settings.filePath("recent.ini");
         {
             QSettings prefs(recentIni,QSettings::IniFormat);
@@ -127,8 +217,10 @@ int testApp(Window& window, const QString& folder) {
             QCoreApplication::processEvents();
             auto clear=next.recentMenu->findChild<QPushButton*>("clearRecent");
             require(clear && clear->isVisible(),"Clear Recent Files button is visible");
+            checkCorners(clear,"clear-dark");
             next.recentMenu->grab().save(folder+"/recent-dark.png");
             next.theme->setChecked(false);
+            checkCorners(clear,"clear-light");
             next.recentMenu->grab().save(folder+"/recent-light.png");
             clear->click();
             require(!next.recentMenu->isVisible(),"Clear button closes recent menu");

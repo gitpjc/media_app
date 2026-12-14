@@ -22,7 +22,7 @@ static QIcon cueMarksIcon() {
     return icon;
 }
 
-class OutputPicker : public QComboBox {
+class OutputPicker : public Rounded<QComboBox> {
 public:
     void reload(QString id, QString name) {
         QSignalBlocker block(this);
@@ -47,6 +47,29 @@ public:
     }
 };
 
+class ExportCheckBox : public Rounded<QCheckBox> {
+public:
+    ExportCheckBox() : Rounded("Apply speed and pitch on save") {
+        setObjectName("exportEffects");
+        setCursor(Qt::PointingHandCursor);
+    }
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        Rounded::paintEvent(event);
+        QStyleOptionButton option;
+        initStyleOption(&option);
+        auto box=style()->subElementRect(QStyle::SE_CheckBoxIndicator,&option,this);
+        QPainter p(this);
+        drawOutline(p,box,palette().highlight().color(),5);
+        if (!isChecked()) return;
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(box.topLeft());
+        p.scale(box.width()/22.,box.height()/22.);
+        p.setPen(QPen(palette().window().color(),2.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.drawPolyline(QPolygonF{{5,11},{9,15},{17,7}});
+    }
+};
+
 class Window : public QMainWindow {
 public:
     Timeline* line = new Timeline;
@@ -59,7 +82,7 @@ public:
     QDoubleSpinBox *speed, *pitch, *cents;
     QTimeEdit *in, *out;
     QCheckBox* effects;
-    QToolButton* theme = new QToolButton;
+    QToolButton* theme = new Rounded<QToolButton>;
     OutputPicker* output = new OutputPicker;
     QDialog* shortcutDialog = nullptr;
     QAction* rememberSize;
@@ -122,7 +145,7 @@ public:
             return r;
         };
         auto button = [&](QHBoxLayout* r, QString text, auto action) {
-            auto b = new QPushButton(text);
+            auto b = new Rounded<QPushButton>(text);
             b->setCursor(Qt::PointingHandCursor);
             connect(b,&QPushButton::clicked,this,action);
             r->addWidget(b);
@@ -219,7 +242,7 @@ public:
         button(tuningRow,"Reset all",[this]{ speed->setValue(1); pitch->setValue(0); cents->setValue(0); })
             ->setObjectName("resetAll");
         tuningRow->addStretch();
-        effects = new QCheckBox("Apply speed and pitch on save");
+        effects = new ExportCheckBox;
         tuningRow->addWidget(effects);
         auto bottom = row();
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
@@ -377,7 +400,7 @@ public:
                 grid->addWidget(label,row++,0,1,2);
             };
             auto entry = [&](QString description,QString keys) {
-                auto key = new QLabel(keys);
+                auto key = new Rounded<QLabel>(keys);
                 key->setObjectName("shortcutKey");
                 key->setAlignment(Qt::AlignCenter);
                 grid->addWidget(new QLabel(description),row,0);
@@ -461,16 +484,27 @@ public:
         setStyleSheet(QString(R"(
             QWidget { color:%1; background:%2; font: 10pt "Segoe UI"; }
             QMenuBar { padding:2px 12px; }
-            QMenuBar QToolButton { border:1px solid transparent; border-radius:6px; background:transparent; }
-            QMenuBar QToolButton:hover, QMenuBar QToolButton:focus { background:%3; border-color:%4; }
+            QPushButton,QComboBox,QCheckBox,QToolButton,QLabel#shortcutKey {
+                selection-background-color:%5; alternate-background-color:%4;
+            }
+            QMenuBar QToolButton { border:1px solid transparent; border-radius:9px; background:transparent; }
+            QMenuBar QToolButton:hover, QMenuBar QToolButton:focus { background:%3; }
             QMenu::item { padding:7px 22px; }
-            QPushButton,QComboBox { background:%3; border:1px solid %4;
-                border-radius:7px; padding:7px 11px; min-height:20px; }
+            QPushButton,QComboBox { background:%3; border:1px solid transparent;
+                border-radius:9px; padding:7px 11px; min-height:20px; }
             QComboBox { padding-right:20px; }
             QAbstractSpinBox { background:%3; min-height:34px; }
-            QPushButton:hover,QMenu::item:selected,QPushButton:focus { border:1px solid %5; }
+            QCheckBox#exportEffects {
+                background:%3; border:1px solid transparent; border-radius:9px;
+                spacing:9px; padding:6px 10px; font-weight:600;
+            }
+            QCheckBox#exportEffects::indicator {
+                width:18px; height:18px; border:2px solid transparent; border-radius:5px; background:%2;
+            }
+            QCheckBox#exportEffects::indicator:checked { background:%5; }
+            QMenu::item:selected { border:1px solid %5; }
             QPushButton#primary,QPushButton:checked { background:%5; color:%2; font-weight:600; }
-            QPushButton#clearRecent { border:1px solid %5; color:%5; font-weight:600; padding:5px 18px; }
+            QPushButton#clearRecent { color:%5; font-weight:600; padding:5px 18px; }
             QPushButton#clearRecent:hover,QPushButton#clearRecent:focus { background:%5; color:%2; }
             QPushButton:disabled,QPushButton#primary:disabled { background:%3; color:%6; }
             QLabel#brand { color:%5; font: bold 17pt "Segoe UI"; padding-right:12px; }
@@ -499,12 +533,11 @@ public:
             QScrollBar#historyScroll::add-page:vertical, QScrollBar#historyScroll::sub-page:vertical {
                 background:transparent;
             }
-            QPushButton#releaseCard { background:%3; border:1px solid %4; border-radius:9px; padding:0; }
-            QPushButton#releaseCard:hover, QPushButton#releaseCard:focus { border-color:%5; }
+            QPushButton#releaseCard { background:%3; border-radius:9px; padding:0; }
             QPushButton#releaseCard QLabel { background:transparent; }
             QLabel#releaseHeading { font-weight:bold; }
             QLabel#releaseArrow { color:%5; font: 16pt "Segoe UI"; }
-            QLabel#shortcutKey { background:%3; border:1px solid %4; border-radius:4px;
+            QLabel#shortcutKey { background:%3; border:1px solid transparent; border-radius:4px;
                 min-width:40px; padding:2px 8px; font-weight:600; }
         )").arg(dark?"#eaf1f6":"#162836",dark?"#18242e":"#f1f5f8",dark?"#22333f":"#ffffff",
                 dark?"#374954":"#d4dee6",dark?"#51e1bf":"#007864",dark?"#8495a2":"#748696",
@@ -688,7 +721,7 @@ public:
         auto footer = new QWidget;
         auto layout = new QHBoxLayout(footer);
         layout->setContentsMargins(12,8,12,10);
-        auto clear = new QPushButton("Clear Recent Files");
+        auto clear = new Rounded<QPushButton>("Clear Recent Files");
         clear->setObjectName("clearRecent");
         clear->setCursor(Qt::PointingHandCursor);
         layout->addWidget(clear,0,Qt::AlignCenter);
@@ -837,9 +870,11 @@ int main(int argc,char** argv) {
     app.setStyle("Fusion");
     auto args=app.arguments();
     bool testing=args.size()==2 && args[1]=="--test";
-    Window window(testing);
+    bool inspectBorders=args.size()==2 && args[1]=="--check-borders";
+    Window window(testing || inspectBorders);
     if (testing) return testApp(window,app.applicationDirPath()+"/../build/native/fixtures");
     window.show();
+    if (inspectBorders) return checkLiveBorders(window);
     if (args.size()==2) window.load(args[1]);
     return app.exec();
 }
