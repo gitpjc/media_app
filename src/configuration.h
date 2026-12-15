@@ -13,7 +13,7 @@ inline const QString marker = "-CueSplice.json";
 
 inline bool supportedExtension(QString ext) {
     ext=ext.toLower();
-    return ext=="mp3" || ext=="wav" || ext=="wave" || ext=="mp4";
+    return ext=="mp3" || ext=="wav" || ext=="wave" || ext=="flac" || ext=="mp4";
 }
 
 inline bool isConfiguration(const QString& path) {
@@ -38,7 +38,7 @@ inline QString mediaFor(const QString& path,const QJsonObject& root) {
     QString stem=(legacy ? file.completeBaseName() : file.fileName()).chopped(marker.size());
     if (stem.isEmpty()) fail("The configuration filename needs a recording name.");
     QString ext=legacy ? file.suffix() : root["mediaExtension"].toString();
-    if (!supportedExtension(ext)) fail("Missing or invalid mediaExtension. Expected mp3, wav, wave or mp4.");
+    if (!supportedExtension(ext)) fail("Missing or invalid mediaExtension. Expected mp3, wav, wave, flac or mp4.");
     QString media=file.absoluteDir().filePath(stem+"."+ext);
     if (!QFileInfo(media).isFile())
         fail("The recording for this configuration is missing.\n\nExpected file:\n"+
@@ -53,8 +53,7 @@ struct Settings {
     DrillSettings drill{};
 };
 
-inline void write(const QString& mediaPath,const Settings& s) {
-    const QString path=pathFor(mediaPath);
+inline QJsonObject document(const QString& mediaPath,const Settings& s,const QJsonObject& mixer={}) {
     const QString ext=QFileInfo(mediaPath).suffix();
     if (!supportedExtension(ext)) fail("Unsupported recording extension.");
     const auto& d=s.drill;
@@ -68,10 +67,19 @@ inline void write(const QString& mediaPath,const Settings& s) {
                              {"speedIncrease",d.step/100.},{"repeatsPerSpeed",d.repeats},
                              {"keepLoopingAtTarget",d.keepLooping},{"countInBpm",d.bpm}}}
     };
+    if (!mixer.isEmpty()) root.insert("mixer",mixer);
+    return root;
+}
+
+inline void writeJson(const QString& path,const QJsonObject& root) {
     auto bytes=QJsonDocument(root).toJson(QJsonDocument::Indented);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())
         fail("Cannot save "+QDir::toNativeSeparators(path)+"\n"+file.errorString());
+}
+
+inline void write(const QString& mediaPath,const Settings& s,const QJsonObject& mixer={}) {
+    writeJson(pathFor(mediaPath),document(mediaPath,s,mixer));
 }
 
 inline QJsonObject read(const QString& path) {

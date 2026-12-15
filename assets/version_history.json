@@ -1,6 +1,67 @@
 [
   {
+    "version": "0.22.0",
+    "changedAt": "2026-12-15T21:28:00+11:00",
+    "summary": "Save stems now includes a JSON export record.",
+    "details": "Each completed batch writes a -stem.json file beside the audio. It records the source, CueSlice version, configuration settings, actual export range, output filenames, audio format details and local timestamps. Existing records are included in the replacement prompt."
+  },
+  {
+    "version": "0.21.0",
+    "changedAt": "2026-12-15T21:01:00+11:00",
+    "summary": "Save entire files and selections as FLAC.",
+    "details": "Choose FLAC in either save dialog for audio recordings or audio from MP4 videos. FLAC recordings default to FLAC. Existing clip names and optional speed and pitch suffixes are preserved. Documented the Time On My Hands stem separation baseline, exact selection, speed and pitch settings, listening scores and signal checks in DOCO/Codex/Stem_Seperation_Quality_Progress.md."
+  },
+  {
+    "version": "0.20.1",
+    "changedAt": "2026-12-15T20:45:00+11:00",
+    "summary": "Fixed clipped Active mix text.",
+    "details": "Original and Active mix now reserve enough room for the full label in both listening modes."
+  },
+  {
+    "version": "0.20.0",
+    "changedAt": "2026-12-15T20:38:15+11:00",
+    "summary": "Save stems as FLAC or MP3 up to 320 kbps.",
+    "details": "Save individual stems or the current mix as WAV, FLAC or MP3. The original recording and selected stems limit the available MP3 bitrates. Exports avoid upsampling and keep WAV and FLAC within the known source bit depth up to 24 bits."
+  },
+  {
+    "version": "0.19.0",
+    "changedAt": "2026-12-15T20:25:35+11:00",
+    "summary": "Open FLAC recordings and view codec information.",
+    "details": "Open FLAC audio and import FLAC instrument stems. Choose File → Codec information or press Ctrl+I to see the original recording’s container, audio and video properties, including sample rate, channels, resolution and frame rate where available."
+  },
+  {
+    "version": "0.18.2",
+    "changedAt": "2026-12-15T19:43:45+11:00",
+    "summary": "Individual stem filenames now group by recording and stem.",
+    "details": "Save stems uses recording-stem-instrument.mp3 or .wav. The import dialog recognises both the new and previous filename order."
+  },
+  {
+    "version": "0.18.1",
+    "changedAt": "2026-12-15T19:32:30+11:00",
+    "summary": "Save individual stems directly from the mixer.",
+    "details": "Preview individual stem filenames before choosing a folder. Names include the recording, instrument and -stem with one file extension. MP3 sources default to MP3. Closing CueSlice stops playback, background scans, exports and the local separation process. Windows job objects guard against orphaned helpers."
+  },
+  {
+    "version": "0.18.0",
+    "changedAt": "2026-12-15T19:03:00+11:00",
+    "summary": "Generate guitar, bass, drums and vocals locally.",
+    "details": "Use HTDemucs 6s to separate combined guitar, bass, drums and vocals from an entire recording or a selection. Follow progress, cancel a job, reuse cached results or remove unused stems. Lead and rhythm guitar remain combined. Generation runs in an optional private runtime with GPU acceleration and CPU fallback."
+  },
+  {
+    "version": "0.17.1",
+    "changedAt": "2026-12-15T15:38:30+11:00",
+    "summary": "Show Stem Mixer now opens before any stems are imported.",
+    "details": "Use the Stems button, Show Stem Mixer or M with any recording containing audio. The empty mixer shows the original waveform and a separate import option. The Stems menu groups import, mixer visibility and saving. Unavailable commands appear grey in both themes. Generate stems and Manage cached stems stay disabled."
+  },
+  {
+    "version": "0.17.0",
+    "changedAt": "2026-12-15T15:05:00+11:00",
+    "summary": "Practise with imported instrument stems.",
+    "details": "Import aligned WAV or MP3 tracks over an audio or video recording. Scroll through seven instrument lanes, solo, mute, adjust levels and compare the mix with the original. Use selections, loops and drills, save individual stems or the mix, and restore the mixer from a configuration. Press M to show or hide the mixer."
+  },
+  {
     "version": "0.16.4",
+    "documentation": "DOCO/Codex/Stem_Splitting.md covers the seven requested instrument groups. DOCO/Codex/Stem_Splitting_Phase2.md adds Moises comparisons, guitar and keyboard evidence, Windows GPU compatibility, licensing and a blind listening plan with two-way bleed checks for every instrument pair. DOCO/Codex/Mockups contains horizontal, sidebar and multitrack concepts plus revised audio and MP4 layouts with an optional original waveform, listening source controls and a collapsible mixer. Research and design only.",
     "changedAt": "2026-12-15T13:25:00+11:00",
     "summary": "Removed the border around the theme icons.",
     "details": "The sun and moon buttons now use a subtle background highlight on hover and keyboard focus without an outline."

@@ -1,8 +1,10 @@
 #pragma once
 #include <QImage>
+#include <QList>
 #include <QString>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <stop_token>
 #include <vector>
 
@@ -11,20 +13,36 @@ struct Media {
     double duration = 0;
     bool audio = false, video = false;
     int rate = 0, channels = 0;
+    int bitDepth = 0, lossyKbps = 0;
 };
+
+struct MixInput {
+    Media source;
+    float gain;
+};
+using Mix = std::vector<MixInput>;
+// Null selects the original. An empty mix is intentional silence.
+using MixSnapshot = std::shared_ptr<const Mix>;
+using LiveMix = std::atomic<MixSnapshot>;
 
 struct Clip {
     Media media;
     double start, end;
     double speed = 1, semitones = 0;
     bool loop = false;
+    MixSnapshot mix{};
+    int exportBits=24, mp3Kbps=192;
     bool changed() const { return speed != 1 || semitones != 0; }
 };
 
 using Samples = std::function<void(const float*, int)>;
 struct Peak { float low = 1, high = -1; };
 using Peaks = std::vector<Peak>;
-Media inspect(const QString& path);
+struct CodecInfo {
+    using Fields=QList<QPair<QString,QString>>;
+    Fields file,audio,video;
+};
+Media inspect(const QString& path,CodecInfo* info=nullptr);
 void audioBlocks(const Clip& clip, int rate, int channels, std::stop_token stop, const Samples& send);
 void waveform(const Clip&, std::stop_token, std::function<void(Peaks)> publish);
 void videoFrames(const Media&, std::stop_token, const std::atomic<double>& time,
@@ -73,5 +91,5 @@ struct CountIn {
 };
 void play(const Clip&, std::stop_token, std::atomic<double>& time,
           const std::atomic<float>& volume, const QString& deviceId,
-          const std::atomic<Tuning>& tuning, DrillSession* drill=nullptr);
+          const std::atomic<Tuning>& tuning, DrillSession* drill=nullptr, const LiveMix* live=nullptr);
 void saveClip(const Clip&, const QString& path, std::stop_token);

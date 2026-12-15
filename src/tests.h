@@ -77,6 +77,44 @@ int checkLiveDrill(Window& window) {
     });
     return qApp->exec();
 }
+// Opt-in shutdown check with the synthetic video from the smoke test.
+int checkShutdown(Window& window) {
+    auto folder=qApp->applicationDirPath()+"/../build/native/fixtures/";
+    QTemporaryDir cache(folder+"shutdown-XXXXXX");
+    if (!cache.isValid() || !window.engine.available() || !QFileInfo::exists(folder+"media.mp4")) return 2;
+    window.setAttribute(Qt::WA_DontShowOnScreen);
+    window.show();
+    window.stemCache=cache.path();
+    window.load(folder+"media.mp4");
+    window.volume=0.f;
+    window.setRange(0.25,2.5);
+    window.loop->setChecked(true);
+    window.start(true);
+    window.startGeneration({window.media,0,window.media.duration,{2,3,4,stems::combinedGuitar}});
+    window.jobProgress->setAttribute(Qt::WA_DontShowOnScreen);
+    bool closed=false;
+    QTimer monitor;
+    QObject::connect(&monitor,&QTimer::timeout,&window,[&]{
+        if (!window.jobProgress) { qApp->exit(3); return; }
+        int percent=window.jobProgress->value();
+        if (percent<30 || percent>=96) return;
+        monitor.stop();
+        QFile log(folder+"shutdown-check.txt");
+        if (!log.open(QIODevice::WriteOnly|QIODevice::Truncate)) { qApp->exit(4); return; }
+        QTextStream result(&log);
+        result<<window.jobProgress->labelText()<<Qt::endl;
+        QElapsedTimer timer;
+        timer.start();
+        closed=window.close() && !window.stemWorker.joinable() && !window.player.joinable() &&
+               !window.video.joinable() && !window.scan.joinable() && !window.detailScan.joinable() &&
+               !window.exporter.joinable() && QDir(cache.path()).entryList({"job-*","*.lock"},QDir::AllEntries).isEmpty();
+        result<<(closed ? "PASS" : "FAIL")<<" cleanup on close in "<<timer.elapsed()<<" ms"<<Qt::endl;
+    });
+    monitor.start(10);
+    QTimer::singleShot(90000,&window,[]{qApp->exit(5);});
+    int code=qApp->exec();
+    return closed ? code : 6;
+}
 // Build verification uses only local, synthetic test signals.
 int testApp(Window& window, const QString& folder) {
     QDir().mkpath(folder);
@@ -141,6 +179,7 @@ int testApp(Window& window, const QString& folder) {
         QStringList video{"-f","lavfi","-i","testsrc2=size=320x180:rate=25:duration=3"};
         QString wave=fixture("source.wav",audio);
         QString mp3=fixture("source.mp3",audio);
+        QString flac=fixture("source.flac",audio+QStringList{"-c:a","flac","-sample_fmt","s32","-ac","2"});
         QString silent=fixture("silent.mp4",video);
         QString movie=fixture("media.mp4",video+audio);
         window.resize(1080,730);
@@ -156,17 +195,36 @@ int testApp(Window& window, const QString& folder) {
         auto ini=settings.filePath("test.ini");
         {
             Window editor(true);
+            require(!editor.codecAction->isEnabled(),"Codec information requires an open recording");
             require(!editor.saveConfig->isEnabled(),"Configuration save requires an open recording");
             const auto fileMenu=editor.menuBar()->actions().first()->menu()->actions();
             require(fileMenu.indexOf(editor.saveConfig)==fileMenu.indexOf(editor.selectionExport)+1,
                     "Save configuration follows Save selection");
-            for (const auto& original : {wave,mp3,movie}) {
+            for (const auto& original : {wave,mp3,flac,movie}) {
                 auto ext=QFileInfo(original).suffix();
                 auto base=settings.filePath("Lesson 2.練習 "+ext);
                 auto recording=base+"."+ext;
                 auto path=base+"-CueSplice.json";
                 require(QFile::copy(original,recording),"Create isolated configuration fixture");
                 editor.load(recording);
+                require(editor.codecAction->isEnabled() && !editor.codecInfo.audio.isEmpty() &&
+                        editor.codecInfo.video.isEmpty()==(ext!="mp4"),"Source stream details follow loaded file");
+                if (ext=="flac" || ext=="mp4") {
+                    QStringList values;
+                    editor.theme->setChecked(ext=="flac");
+                    QTimer::singleShot(35,&editor,[&]{
+                        auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if (!dialog) return;
+                        for (auto label : dialog->findChildren<QLabel*>()) values.append(label->text());
+                        dialog->grab().save(folder+"/codec-"+ext+".png");
+                        dialog->accept();
+                    });
+                    editor.codecAction->trigger();
+                    require(values.contains(QFileInfo(recording).fileName()) && values.contains("Audio") &&
+                            (ext=="flac" ? values.contains("FLAC (lossless)") && values.contains("24 bit") && !values.contains("Video")
+                                         : values.contains("Video") && values.contains("320 × 180") && values.contains("25 fps")),
+                            "Codec dialog displays source details");
+                }
                 editor.speed->setValue(0.85);
                 editor.pitch->setValue(-3);
                 editor.cents->setValue(17);
@@ -380,7 +438,7 @@ int testApp(Window& window, const QString& folder) {
         for (auto key : dialog->findChildren<QLabel*>("shortcutKey")) keys << key->text();
         require(!keys.contains("I"),"Removed former Set start shortcut");
         require(!keys.contains("O"),"Removed former Set end shortcut");
-        for (auto key : {"Space","Home","End","S","E","Ctrl+O","Ctrl+S","Ctrl+Shift+S","F1","Esc"})
+        for (auto key : {"Space","Home","End","S","E","Ctrl+O","Ctrl+I","Ctrl+S","Ctrl+Shift+S","F1","Esc"})
             require(keys.contains(key),qPrintable(QString("Listed shortcut ")+key));
         dialog->grab().save(folder+"/shortcuts.png");
         QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
@@ -496,6 +554,449 @@ int testApp(Window& window, const QString& folder) {
             }
             return done();
         };
+        {
+            Window practice(true);
+            require(!practice.showTracks->isEnabled() && !practice.importTracks->isEnabled() &&
+                    !practice.saveTracks->isEnabled() && !practice.stemsButton->isEnabled(),
+                    "Stem commands unavailable before loading audio");
+            practice.setAttribute(Qt::WA_DontShowOnScreen);
+            practice.resize(1280,900);
+            practice.show();
+            auto base=settings.filePath("Session.wav");
+            require(QFile::copy(wave,base),"Isolated practice recording");
+            practice.load(base);
+            auto mixer=practice.mixer;
+            require(!mixer->state.visible && !practice.clip(true).mix,"Original recording bypasses mixer");
+            auto menu=practice.stemsButton->menu();
+            QStringList choices;
+            for (auto action : menu->actions()) choices<<(action->isSeparator() ? "-" : action->text());
+            require(choices==QStringList{"Generate stems…","Import existing stems…","-","Show Stem Mixer",
+                                         "-","Save stems…","Manage cached stems…"} &&
+                    menu->actions().first()->isEnabled()==practice.engine.available() && practice.cacheTracks->isEnabled(),
+                    "Stems menu order, separators and unavailable actions");
+            auto chooseMixer=[&]{
+                menu->setAttribute(Qt::WA_DontShowOnScreen);
+                menu->popup(QPoint(0,0));
+                menu->setActiveAction(practice.showTracks);
+                if (!mixer->state.size()) menu->grab().save(folder+"/stems-menu.png");
+                QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+                QApplication::sendEvent(menu,&enter);
+                QCoreApplication::processEvents();
+            };
+            chooseMixer();
+            require(mixer->importButton->isVisible() && practice.showTracks->isChecked() &&
+                    !practice.saveTracks->isEnabled() && !practice.clip(true).mix,
+                    "Stems menu opens empty mixer with original audio selected");
+            require(waitUntil([&]{return !practice.line->peaks.empty();}),"Original waveform loads before importing stems");
+            practice.grab().save(folder+"/stem-empty.png");
+            practice.stemsButton->click();
+            require(!mixer->state.visible && !practice.showTracks->isChecked(),"Stems button hides empty mixer");
+            practice.stemsButton->click();
+            stems::State tracks;
+            tracks.active=tracks.visible=true;
+            auto secondRate=fixture("alternate.wav",{"-f","lavfi","-i","sine=frequency=667:duration=3:sample_rate=44100","-ac","2"});
+            for (int i=0;i<stems::combinedGuitar;++i) {
+                QString input=i==1 ? mp3 : i==2 ? secondRate : wave;
+                QString path=settings.filePath(stems::labels[i]+"."+QFileInfo(input).suffix());
+                require(QFile::copy(input,path),"Copy aligned stem");
+                tracks.tracks[i].media=stems::validate(path,practice.media);
+                tracks.tracks[i].level=100-i*10;
+            }
+            require(stems::guessRole("Song - Solo Guitars.wav")==0 && stems::guessRole("rhythm_guitar.mp3")==1 &&
+                    stems::guessRole("Bass solo-Guitar (Combined)-stem.wav")==stems::combinedGuitar &&
+                    stems::guessRole("Bass solo-stem-Guitar (Combined)-clip_SP0.75,ST-1,CT+5.wav")==stems::combinedGuitar &&
+                    stems::guessRole("unknown.wav")==-1,"Match common guitar filenames without guessing unknown roles");
+            bool assigned=false;
+            QTimer::singleShot(35,&practice,[&]{
+                auto dialog=practice.findChild<QDialog*>();
+                if (!dialog) return;
+                auto fields=dialog->findChildren<QLineEdit*>("stemPath");
+                if (fields.size()!=stems::count) { dialog->reject(); return; }
+                for (int i=0;i<stems::count;++i) fields[i]->setText(tracks.tracks[i].media.path);
+                dialog->grab().save(folder+"/stem-import.png");
+                assigned=true;
+                dialog->findChild<QPushButton*>("primary")->click();
+            });
+            mixer->importButton->click();
+            require(assigned && mixer->state.size()==7 && mixer->state.active,"Apply seven files through import dialog");
+            require(practice.saveTracks->isEnabled() && practice.cacheTracks->isEnabled(),"Import enables export");
+            for (int i=0;i<stems::combinedGuitar;++i) mixer->rows[i].level->setValue(tracks.tracks[i].level);
+            bool mismatch=false;
+            try { stems::validate(mp3,Media{base,1,true}); } catch (const std::exception&) { mismatch=true; }
+            require(mismatch,"Reject wrong length before changing tracks");
+            practice.setRange(0.8,1.6);
+            practice.seek(1.2);
+            require(waitUntil([&]{ return !mixer->rows[6].wave->peaks.empty(); }),"Seven asynchronous stem waveforms");
+            require(mixer->rows[0].wave->cursor==1.2 && mixer->rows[6].wave->end==1.6,"Shared playhead and range");
+            auto& lead=mixer->rows[0];
+            lead.solo->click();
+            lead.level->setValue(50);
+            auto render=[](const Clip& sample){
+                std::vector<float> out;
+                audioBlocks(sample,48000,1,{},[&](const float* data,int n){out.insert(out.end(),data,data+n);});
+                return out;
+            };
+            auto single=render(practice.clip(false));
+            Clip allMp3{tracks.tracks[1].media,0,3};
+            auto mp3Data=render(allMp3);
+            require(mp3Data.size()==144000,"MP3 encoder delay preserves the full source sample count");
+            mixer->listen(false);
+            auto dry=render(practice.clip(false));
+            require(single.size()==38400 && single.size()==dry.size() &&
+                    std::equal(single.begin(),single.end(),dry.begin(),[](float a,float b){return a==b*0.5f;}),
+                    "Solo gain is accurate on every selected sample");
+            mixer->listen(true);
+            auto snapshot=practice.clip(false);
+            lead.mute->click();
+            require(practice.clip(false).mix->size()==6 && snapshot.mix->size()==1,"Mute and frozen export mix");
+            auto mixed=render(practice.clip(false));
+            require(mixed.size()==dry.size() && mixed!=single,"Mixed rates and MP3 share one output length");
+            for (int i=1;i<stems::combinedGuitar;++i) mixer->rows[i].mute->click();
+            auto muted=render(practice.clip(false));
+            require(muted.size()==dry.size() && std::all_of(muted.begin(),muted.end(),[](float x){return x==0;}),
+                    "Muting all stems preserves length without original bleed");
+            for (int i=1;i<stems::combinedGuitar;++i) mixer->rows[i].mute->click();
+            lead.mute->click();
+            mixer->rows[4].mute->click();
+            practice.loop->setChecked(true);
+            practice.speed->setValue(0.75);
+            practice.effects->setChecked(true);
+            practice.grab().save(folder+"/stem-audio.png");
+            QTimer::singleShot(35,&practice,[&]{
+                if (auto dialog=practice.findChild<QDialog*>()) {
+                    dialog->grab().save(folder+"/stem-export.png");
+                    dialog->reject();
+                }
+            });
+            practice.saveTracks->trigger();
+            practice.resize(1060,610);
+            QCoreApplication::processEvents();
+            auto scroll=mixer->list->verticalScrollBar();
+            require(scroll->maximum()>0,"Only instrument tracks scroll in compact view");
+            auto fixed=practice.line->mapTo(&practice,QPoint());
+            scroll->setValue(scroll->maximum());
+            practice.grab().save(folder+"/stem-compact.png");
+            require(waitUntil([&]{return lead.wave->width()==practice.line->width();}) &&
+                    fixed==practice.line->mapTo(&practice,QPoint()),"Pinned original matches scrolled waveform width");
+            practice.zoomIn->click();
+            require(waitUntil([&]{return !lead.wave->detail.empty();}) &&
+                    lead.wave->visible==practice.line->visible,"Stem zoom updates aligned detail");
+            mixer->showWave->click();
+            chooseMixer();
+            require(!mixer->state.visible && practice.clip(true).mix && practice.line->zoomed() &&
+                    !practice.line->rulerOnly,"Hiding mixer preserves sound and zoom");
+            chooseMixer();
+            require(practice.line->rulerOnly,"Restore hidden original lane with ruler");
+            auto json=mixer->state.json(base);
+            config::write(base,{0.75,0.8,1.6,0,0,true,true,{}},json);
+            auto configPath=config::pathFor(base);
+            practice.load(base);
+            require(!mixer->state.size() && !practice.clip(false).mix && !mixer->list->isVisible(),
+                    "Direct recording clears all stem state");
+            practice.load(configPath);
+            require(mixer->state.visible && !mixer->state.originalWave && mixer->state.size()==7 &&
+                    mixer->state.tracks[4].mute && lead.level->value()==50 && practice.clip(true).mix->size()==6,
+                    "Configuration reopens seven relative stems, levels, mute and visibility");
+            stems::SaveOptions options;
+            options.folder=settings.path();
+            options.extension="wav";
+            options.mix=options.selection=options.individual[4]=true;
+            auto jobs=practice.stemExports(options);
+            require(jobs.size()==2 && jobs[0].path.endsWith("Session-stem-Vocals-clip_SP0.75,ST0,CT0.wav") &&
+                    jobs[0].clip.mix->at(0).gain==1 && jobs[1].clip.mix->size()==6,"Export muted individual dry and adjusted mix");
+            auto record=practice.stemRecord(options);
+            practice.startExport(jobs,"Saving stems…",record);
+            practice.speed->setValue(1.0);
+            require(waitUntil([&]{return !practice.exporting;}) && std::abs(inspect(jobs[0].path).duration-0.8/0.75)<0.001 &&
+                    inspect(jobs[1].path).channels==2,"Batch WAV export transforms selection once and preserves stereo");
+            practice.speed->setValue(0.75);
+            auto report=config::read(record.path);
+            auto outputs=report["exportedFiles"].toArray();
+            auto rangeInfo=report["exportRange"].toObject();
+            auto created=QDateTime::fromString(report["createdAtLocal"].toString(),Qt::ISODateWithMs);
+            require(record.path.endsWith("Session-stem.json") && report["sourceFile"]=="Session.wav" &&
+                    report["appVersion"]==APP_VERSION && created.isValid() &&
+                    created.offsetFromUtc()==QDateTime::currentDateTime().offsetFromUtc() &&
+                    rangeInfo["scope"]=="selection" && rangeInfo["startSeconds"].toDouble()==0.8 &&
+                    rangeInfo["endSeconds"].toDouble()==1.6 && outputs.size()==2 &&
+                    outputs[0].toObject()["fileName"]==QFileInfo(jobs[0].path).fileName() &&
+                    outputs[1].toObject()["fileName"]==QFileInfo(jobs[1].path).fileName(),
+                    "Stem JSON includes local export time, selected range, instrument and mix filenames");
+            auto snapshotSettings=practice.currentConfiguration();
+            for (auto key : snapshotSettings.keys())
+                require(report[key]==snapshotSettings[key],"Stem record preserves configuration at export start");
+            options.extension="flac";
+            auto lossless=practice.stemExports(options);
+            practice.startExport(lossless,"Saving test FLAC stems");
+            require(waitUntil([&]{return !practice.exporting;}),"Complete FLAC batch");
+            for (size_t i=0;i<jobs.size();++i) {
+                CodecInfo details;
+                auto flacPart=inspect(lossless[i].path,&details);
+                auto wavPart=inspect(jobs[i].path);
+                require(details.file.contains({"Container","FLAC"}) && details.audio.contains({"Bit depth","16 bit"}) &&
+                        flacPart.rate==wavPart.rate && flacPart.channels==wavPart.channels &&
+                        render({flacPart,0,flacPart.duration})==render({wavPart,0,wavPart.duration}),
+                        "Source-limited 16-bit FLAC and WAV selection decode identically");
+            }
+            options.mix=options.selection=false;
+            options.extension="mp3";
+            practice.effects->setChecked(false);
+            auto mp3Job=practice.stemExports(options).front();
+            saveClip(mp3Job.clip,mp3Job.path,{});
+            require(mp3Job.path.endsWith("Session-stem-Vocals.mp3") && !mp3Job.clip.changed() &&
+                    std::abs(inspect(mp3Job.path).duration-3)<0.1,"Full unadjusted stem MP3 export");
+            practice.volume=0.f;
+            practice.start(true);
+            require(waitUntil([&]{return practice.position>0.9;}),"Mixed WASAPI selection starts");
+            int session=practice.run;
+            mixer->listen(false);
+            require(waitUntil([&]{return practice.position>1.1;}) && practice.run==session,"Switch to original without restarting transport");
+            lead.solo->click();
+            require(waitUntil([&]{return practice.position>1.3;}) && practice.playing &&
+                    practice.run==session && practice.clip(true).mix->size()==1,"Live mix changes in a cached loop");
+            practice.pause();
+            practice.setRange(0.2,0.42);
+            practice.drill.settings={75,85,10,2,false,240};
+            practice.drill.countFrame=-1;
+            practice.drill.audiblePass=0;
+            practice.setDrilling(true);
+            practice.start(true);
+            require(waitUntil([&]{return practice.drill.audiblePass==1;}),"Soloed stem drill repeats");
+            lead.solo->click();
+            require(waitUntil([&]{return !practice.playing;}) && practice.drill.audiblePass==3 &&
+                    practice.position==0.42 && !practice.drilling,"Changing stem mix preserves drill schedule");
+            practice.load(movie);
+            practice.resize(1080,730);
+            chooseMixer();
+            require(mixer->picture->isVisible() && mixer->importButton->isVisible() &&
+                    !practice.clip(true).mix,"Empty mixer preserves MP4 picture and original audio");
+            mixer->install(tracks,true);
+            practice.updateWaveView();
+            practice.setRange(0.6,2);
+            practice.theme->setChecked(false);
+            menu->popup(QPoint(0,0));
+            menu->grab().save(folder+"/stems-menu-light.png");
+            menu->hide();
+            require(waitUntil([&]{return !practice.line->image.isNull() && !mixer->rows[6].wave->peaks.empty();}) &&
+                    mixer->picture->isVisible(),"Video and stems visible together");
+            practice.grab().save(folder+"/stem-video.png");
+            practice.zoomIn->click();
+            require(practice.line->zoomed() && lead.wave->visible==practice.line->visible,"MP4 mixer waveform zoom");
+            auto videoJob=practice.prepareExport(Scope::Selection);
+            saveClip(videoJob.clip,settings.filePath("mix.mp4"),{});
+            auto outputMedia=inspect(settings.filePath("mix.mp4"));
+            require(outputMedia.audio && outputMedia.video && std::abs(outputMedia.duration-1.4)<0.08,"MP4 export keeps video with mixed audio");
+            practice.showMixer(false);
+            require(practice.line->video && !mixer->picture->isVisible() && !practice.zoomIn->isVisible(),
+                    "Restore normal video panel without losing mix");
+            bool missing=false;
+            require(QFile::rename(tracks.tracks[0].media.path,settings.filePath("renamed.wav")),"Move test stem");
+            try { practice.load(configPath); } catch (const std::exception&) { missing=true; }
+            require(missing && practice.media.path==movie && mixer->state.size()==7,"Missing stem preserves the current session");
+        }
+        {
+            Window studio(true);
+            studio.setAttribute(Qt::WA_DontShowOnScreen);
+            studio.show();
+            studio.load(movie);
+            studio.setRange(0.4,1.75);
+            studio.stemCache=settings.filePath("cache");
+            const bool useModel=qEnvironmentVariableIsSet("CUESLICE_TEST_LOCAL_ENGINE");
+            if (!useModel) {
+                // Exercise timing, cache and job handling on calibration PCM without installing a model.
+                studio.engine={"Test PCM","test-fixture",{2,3,4,stems::combinedGuitar},
+                    [](const QString& dir,const QList<int>& roles,std::stop_token,const separation::Progress&){
+                        for (int i : roles)
+                            if (!QFile::copy(dir+"/input.f32",dir+"/"+stems::labels[i]+".f32"))
+                                stems::error("Could not copy calibration PCM");
+                    }};
+                studio.updateStemControls();
+            }
+            require(studio.generateTracks->isEnabled(),"Generation available with a local engine");
+            QTimer::singleShot(40,&studio,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->findChild<QComboBox*>()->setCurrentIndex(1);
+                for (auto box : dialog->findChildren<QCheckBox*>()) if (box->isEnabled()) box->click();
+                dialog->grab().save(folder+"/generate-stems.png");
+                dialog->findChild<QPushButton*>("primary")->click();
+            });
+            studio.generateTracks->trigger();
+            require(studio.jobProgress && !studio.generateTracks->isEnabled(),"Generation dialog starts one background job");
+            QElapsedTimer deadline;
+            deadline.start();
+            while (studio.jobProgress && deadline.elapsed()<90000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(10);
+            }
+            result<<studio.status->text()<<Qt::endl;
+            auto& state=studio.mixer->state;
+            require(!studio.jobProgress && state.active && state.visible && state.size()==4 &&
+                    !state.tracks[0].media.audio && !state.tracks[1].media.audio &&
+                    state.tracks[stems::combinedGuitar].media.audio && studio.mixer->picture->isVisible(),
+                    "MP4 separation populates four supported roles without mislabelling guitar");
+            auto generated=state.tracks[2].media;
+            require(generated.rate==44100 && generated.channels==2 && std::abs(generated.duration-3)<0.0001,
+                    "Selection output keeps original duration and float stereo timeline");
+            int frames=0;
+            bool aligned=true,signal=false;
+            for (const auto& t : state.tracks) if (t.media.audio) {
+                frames=0;
+                audioBlocks({t.media,0,3},44100,2,{},[&](const float* p,int n){
+                    for (int i=0;i<n;++i,++frames) {
+                        float peak=std::max(std::abs(p[2*i]),std::abs(p[2*i+1]));
+                        if (frames<17640 || frames>=77175) aligned&=peak==0;
+                        else signal|=peak>0.0001f;
+                    }
+                });
+                aligned&=frames==132300;
+            }
+            require(aligned && signal,"Exact selection bounds and silence outside generated passage");
+            require(waitUntil([&]{return !studio.mixer->rows[stems::combinedGuitar].wave->peaks.empty();}),
+                    "Generated stem waveforms displayed");
+            require(waitUntil([&]{return studio.line->width()==studio.mixer->rows[2].wave->width();}),
+                    "Original and generated waveforms share pixel positions after scrolling layout settles");
+            studio.grab().save(folder+"/generated-mix.png");
+            auto mixBar=studio.mixer->findChild<QWidget*>("mixBar");
+            mixBar->grab().save(folder+"/active-mix.png");
+            for (auto button : mixBar->findChildren<QPushButton*>("listenMode")) {
+                auto font=button->font();
+                font.setWeight(QFont::DemiBold);
+                require(button->width()>=QFontMetrics(font).horizontalAdvance(button->text())+22,
+                        "Mixer listening mode has space for the full selected label and padding");
+            }
+            auto namedSource=settings.filePath("Time On My Hands.mp3");
+            require(QFile::copy(fixture("quality.mp3",audio+QStringList{"-b:a","320k"}),namedSource),"Create named MP3 export fixture");
+            Window compare(true);
+            compare.load(namedSource);
+            compare.mixer->install(state,false);
+            const QStringList expected{"Time On My Hands-stem-Bass.mp3","Time On My Hands-stem-Drums.mp3",
+                "Time On My Hands-stem-Vocals.mp3","Time On My Hands-stem-Guitar (Combined).mp3"};
+            QStringList shown;
+            bool changedFormat=false,flacPreview=false,default320=false;
+            QTimer::singleShot(40,&compare,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto preview=dialog->findChild<QListWidget*>("stemFilenames");
+                for (int i=0;i<preview->count();++i) shown<<preview->item(i)->text();
+                dialog->grab().save(folder+"/save-individual-stems.png");
+                auto formats=dialog->findChildren<QComboBox*>().last();
+                default320=formats->currentData(Qt::UserRole+1).toInt()==320;
+                formats->setCurrentIndex(formats->findData("flac"));
+                flacPreview=preview->count()==4 && preview->item(3)->text()=="Time On My Hands-stem-Guitar (Combined).flac";
+                dialog->grab().save(folder+"/save-stems-flac.png");
+                formats->setCurrentIndex(0);
+                changedFormat=preview->count()==4 && preview->item(0)->text()=="Time On My Hands-stem-Bass.wav";
+                dialog->reject();
+            });
+            compare.mixer->saveButton->click();
+            require(shown==expected && changedFormat,"Mixer preview follows MP3 source and WAV selection");
+            require(default320 && flacPreview,"MP3 defaults to 320 kbps and FLAC updates filenames");
+            stems::SaveOptions batch;
+            batch.folder=settings.path();
+            batch.extension="mp3";
+            for (int i : {2,3,4,stems::combinedGuitar}) batch.individual[i]=true;
+            compare.setRange(0.8,1.6);
+            auto fullRecord=compare.stemRecord(batch);
+            compare.startExport(compare.stemExports(batch),"Saving test stems",fullRecord);
+            require(waitUntil([&]{return !compare.exporting;}),"Export four individual comparison files");
+            auto fullReport=config::read(fullRecord.path);
+            auto fullRange=fullReport["exportRange"].toObject();
+            auto exported=fullReport["exportedFiles"].toArray();
+            require(fullRecord.path.endsWith("Time On My Hands-stem.json") && exported.size()==4 &&
+                    fullRange["scope"]=="entireRecording" && fullRange["startSeconds"].toDouble()==0 &&
+                    fullRange["endSeconds"].toDouble()==compare.media.duration &&
+                    fullReport["selection"].toObject()["startSeconds"].toDouble()==0.8,
+                    "Full recording export is distinct from the highlighted selection");
+            for (int i=0;i<expected.size();++i) {
+                auto item=exported[i].toObject();
+                require(item["fileName"]==expected[i] && item["bitrateKbps"].toInt()==320 &&
+                        QDateTime::fromString(item["createdAtLocal"].toString(),Qt::ISODateWithMs).isValid(),
+                        "MP3 stem record contains filename, bitrate and local creation time");
+            }
+            for (const auto& file : expected) {
+                CodecInfo info;
+                auto part=inspect(settings.filePath(file),&info);
+                require(info.audio.contains({"Bit rate","320.0 kb/s"}),"Verify encoded MP3 stem bit rate");
+                require(part.audio && !part.video && std::abs(part.duration-3)<0.1,"Reopen named comparison MP3");
+            }
+            compare.load(fixture("limited.mp3",audio+QStringList{"-ar","44100","-b:a","192k"}));
+            compare.mixer->install(state,false);
+            bool capped=false;
+            QTimer::singleShot(40,&compare,[&]{
+                if (auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    auto formats=dialog->findChildren<QComboBox*>().last();
+                    capped=formats->currentData(Qt::UserRole+1).toInt()==192 && formats->findData(320,Qt::UserRole+1)<0;
+                    dialog->reject();
+                }
+            });
+            compare.mixer->saveButton->click();
+            require(capped,"Hide 320 kbps for a 192 kbps MP3 source");
+            auto limited=compare.stemExports(batch).front();
+            saveClip(limited.clip,limited.path,{});
+            auto encoded=inspect(limited.path);
+            require(encoded.rate==44100 && encoded.lossyKbps==192,"Enforce source MP3 limits even when 320 requested");
+            compare.load(fixture("low.wav",audio+QStringList{"-ar","22050"}));
+            compare.mixer->install(state,false);
+            for (QString ext : {"mp3","flac","wav"}) {
+                batch.extension=ext;
+                auto low=compare.stemExports(batch).front();
+                saveClip(low.clip,low.path,{});
+                auto lowInfo=inspect(low.path);
+                require(lowInfo.rate==22050 && (ext=="mp3" ? lowInfo.lossyKbps==160 : lowInfo.bitDepth==16),
+                        "Low-rate stem preserves original sample rate and respects encoder limits");
+            }
+            studio.startGeneration({studio.media,0.4,1.75,{2}});
+            require(waitUntil([&]{return !studio.jobProgress;}) && studio.status->text().contains("cached"),
+                    "Subset of previously generated roles is reused without a worker");
+            QTimer::singleShot(35,&studio,[&]{
+                if (auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    dialog->grab().save(folder+"/generated-cache.png");
+                    dialog->reject();
+                }
+            });
+            studio.cacheTracks->trigger();
+            studio.startGeneration({studio.media,0,3,{2}});
+            studio.stemWorker.request_stop();
+            require(waitUntil([&]{return !studio.jobProgress;}) && studio.status->text().contains("cancelled") &&
+                    state.tracks[2].media.path==generated.path,"Cancelled generation preserves existing mixer");
+        }
+        {
+            Window lossless(true);
+            lossless.load(flac);
+            require(lossless.media.audio && !lossless.media.video && lossless.media.rate==48000 &&
+                    lossless.media.channels==2 && waitUntil([&]{return !lossless.line->peaks.empty();}),
+                    "FLAC stereo waveform and stream properties");
+            require(stems::validate(flac,inspect(wave)).audio,"FLAC stem import");
+            auto album=fixture("album.FLAC",{"-i",flac,"-f","lavfi","-i","color=size=32x32:duration=0.04",
+                               "-map","0:a","-map","1:v","-c:a","copy","-c:v","png","-disposition:v","attached_pic"});
+            auto recording=inspect(album);
+            require(recording.audio && !recording.video,"FLAC cover art does not activate video mode");
+            lossless.setRange(1.25,1.75);
+            int frames=0;
+            audioBlocks(lossless.clip(false),48000,2,{},[&](const float*,int n){ frames+=n; });
+            auto section=lossless.prepareExport(Scope::Selection);
+            auto entire=lossless.prepareExport(Scope::EntireFile);
+            require(frames==24000 && section.path.endsWith("-clip.flac") && entire.path.endsWith("-copy.flac") &&
+                    lossless.exportFilters(section.path).first()=="FLAC (*.flac)",
+                    "FLAC defaults for whole and selection exports");
+            for (const auto& job : {section,entire}) {
+                saveClip(job.clip,job.path,{});
+                CodecInfo details;
+                auto saved=inspect(job.path,&details);
+                require(details.file.contains({"Container","FLAC"}) && saved.bitDepth==24 &&
+                        saved.rate==48000 && saved.channels==2 &&
+                        std::abs(saved.duration-(job.clip.end-job.clip.start))<0.00001,
+                        "Reopen 24-bit FLAC with exact exported duration");
+            }
+            lossless.volume=0.f;
+            lossless.start(true);
+            require(waitUntil([&]{return !lossless.playing;}) && lossless.position==1.75,"Play FLAC selection through WASAPI");
+            lossless.load(silent);
+            require(!lossless.exportFilters("silent.mp4").contains("FLAC (*.flac)"),"No FLAC for silent video");
+            require(lossless.codecInfo.audio.isEmpty() && !lossless.codecInfo.video.isEmpty(),
+                    "Video-only file clears previous audio details");
+        }
         require(waitUntil([&]{ return !window.line->peaks.empty(); }),"Waveform");
         window.grab().save(folder+"/wave.png");
         require(window.zoomLabel->isVisible() && window.zoomDivider->isVisible() &&
@@ -646,6 +1147,7 @@ int testApp(Window& window, const QString& folder) {
         window.pitch->setValue(3);
         window.cents->setValue(-25);
         auto wholeMovie=window.prepareExport(Scope::EntireFile);
+        require(window.exportFilters(wholeMovie.path).contains("FLAC (*.flac)"),"MP4 audio can be saved as FLAC");
         saveClip(wholeMovie.clip,wholeMovie.path,{});
         auto exportedMovie=inspect(wholeMovie.path);
         require(wholeMovie.path.endsWith("media_SP1.25,ST+3,CT-25.mp4") && exportedMovie.video &&

@@ -17,6 +17,33 @@ inline void drawOutline(QPainter& p,QRectF rect,QColor color,double radius) {
     p.fillPath(band,color);
 }
 
+class StemCheckBox : public QCheckBox {
+public:
+    explicit StemCheckBox(const QString& text) : QCheckBox(text) {
+        setObjectName("stemCheck");
+        setCursor(Qt::PointingHandCursor);
+    }
+protected:
+    void paintEvent(QPaintEvent* e) override {
+        QCheckBox::paintEvent(e);
+        QStyleOptionButton opt;
+        initStyleOption(&opt);
+        auto box=style()->subElementRect(QStyle::SE_CheckBoxIndicator,&opt,this);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (!isEnabled()) p.setOpacity(0.32);
+        p.setBrush(isChecked() ? palette().highlight() : palette().window());
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(box,4,4);
+        drawOutline(p,box,palette().highlight().color(),4);
+        if (!isChecked()) return;
+        p.translate(box.topLeft());
+        p.scale(box.width()/22.,box.height()/22.);
+        p.setPen(QPen(window()->palette().window().color(),2.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.drawPolyline(QPolygonF{{5,11},{9,15},{17,7}});
+    }
+};
+
 template<class Base>
 class Rounded : public Base {
 public:
@@ -32,7 +59,8 @@ protected:
         }
         QPainter p(this);
         auto colors=this->palette();
-        auto border=hot || id=="clearRecent" ? colors.highlight() : colors.alternateBase();
+        auto border=hot || id=="clearRecent" || (id=="stems" && this->property("checked").toBool())
+            ? colors.highlight() : colors.alternateBase();
         int radius=id=="shortcutKey" ? 4 : 9;
         drawOutline(p,this->rect(),border.color(),radius);
     }

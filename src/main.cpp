@@ -3,6 +3,9 @@
 #include "history.h"
 #include "drill.h"
 #include "configuration.h"
+#include "mixer.h"
+#include "stemdialogs.h"
+#include "stemjob.h"
 #include <SoundTouch.h>
 extern "C" {
 #include <libavutil/avutil.h>
@@ -75,7 +78,17 @@ protected:
 class Window : public QMainWindow {
 public:
     Timeline* line = new Timeline;
+    stems::Mixer* mixer=new stems::Mixer(line);
+    QToolButton* stemsButton=new Rounded<QToolButton>;
+    QAction *importTracks, *saveTracks, *showTracks;
+    QAction *generateTracks, *cacheTracks;
+    separation::Engine engine=separation::localEngine();
+    QString stemCache=separation::cacheRoot();
+    std::jthread stemWorker;
+    QProgressDialog* jobProgress=nullptr;
     Media media;
+    CodecInfo codecInfo;
+    QAction* codecAction;
     QLabel *name = new QLabel("CueSlice"), *clock = new QLabel, *length = new QLabel;
     QLabel *status = new QLabel("Open a file to begin"), *duration = new QLabel;
     QPushButton *playButton, *loop, *save, *saveFile, *once, *cancel;
@@ -125,6 +138,9 @@ public:
         recentMenu = file->addMenu("&Recent Files");
         recentMenu->setToolTipsVisible(true);
         connect(recentMenu,&QMenu::aboutToShow,this,&Window::populateRecentFiles);
+        codecAction=file->addAction("Codec &information…",QKeySequence(Qt::CTRL | Qt::Key_I),
+                                    this,&Window::showCodecInfo);
+        codecAction->setEnabled(false);
         file->addSeparator();
         fileExport=file->addAction("Save entire &file…",QKeySequence::Save,this,
                                    [this]{ exportAudioVideo(Scope::EntireFile); });
@@ -132,11 +148,17 @@ public:
                                         [this]{ exportAudioVideo(Scope::Selection); });
         saveConfig=file->addAction("Save &configuration",this,&Window::saveConfiguration);
         saveConfig->setEnabled(false);
+        importTracks=file->addAction("Import existing stems…",this,&Window::importStems);
+        saveTracks=file->addAction("Save stems…",this,&Window::saveStems);
         file->addSeparator();
         file->addAction("E&xit", this, &QWidget::close);
         auto view = menuBar()->addMenu("&View");
         rememberSize = view->addAction("Remember window size");
         rememberSize->setCheckable(true);
+        showTracks=view->addAction("Show Stem Mixer",QKeySequence(Qt::Key_M),this,[this]{
+            showMixer(!mixer->state.visible);
+        });
+        showTracks->setCheckable(true);
         auto help = menuBar()->addMenu("&Help");
         help->addAction("&Keyboard shortcuts…", QKeySequence(Qt::Key_F1), this, &Window::showShortcuts);
         help->addAction("Version History",this,[this]{ showVersionHistory(this); })->setObjectName("historyAction");
@@ -174,6 +196,35 @@ public:
         name->setTextFormat(Qt::PlainText);
         name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         header->addWidget(name,1);
+        auto stemMenu=new QMenu(stemsButton);
+        stemMenu->setObjectName("stemsMenu");
+        stemMenu->setToolTipsVisible(true);
+        generateTracks=stemMenu->addAction("Generate stems…",this,&Window::generateStems);
+        stemMenu->addAction(importTracks);
+        stemMenu->addSeparator();
+        stemMenu->addAction(showTracks);
+        stemMenu->addSeparator();
+        stemMenu->addAction(saveTracks);
+        cacheTracks=stemMenu->addAction("Manage cached stems…",this,[this]{
+            separation::manage(this,stemCache,mixer->state,media);
+        });
+        stemsButton->setObjectName("stems");
+        stemsButton->setText("Stems");
+        stemsButton->setAccessibleName("Stem mixer");
+        stemsButton->setMenu(stemMenu);
+        stemsButton->setPopupMode(QToolButton::MenuButtonPopup);
+        stemsButton->setCursor(Qt::PointingHandCursor);
+        stemsButton->setCheckable(true);
+        connect(stemsButton,&QToolButton::clicked,this,[this]{
+            showMixer(!mixer->state.visible);
+        });
+        connect(mixer->importButton,&QPushButton::clicked,importTracks,&QAction::trigger);
+        connect(mixer->generateButton,&QPushButton::clicked,generateTracks,&QAction::trigger);
+        connect(mixer->saveButton,&QPushButton::clicked,saveTracks,&QAction::trigger);
+        mixer->toggle=[this](bool on){ showMixer(on); };
+        mixer->onChange=[this]{ updateStemControls(); };
+        mixer->failed=[this](QString error){ status->setText(error); };
+        header->addWidget(stemsButton);
         header->addWidget(zoomLabel);
         zoomOut=button(header,"−",[this]{ line->zoom(0.5,line->cursor); });
         zoomLevel->setAlignment(Qt::AlignCenter);
@@ -197,7 +248,7 @@ public:
         saveFile = button(header,"Save entire file…",[this]{ fileExport->trigger(); });
         save = button(header,"Save selection…",[this]{ selectionExport->trigger(); });
         save->setObjectName("primary");
-        layout->addWidget(line,1);
+        layout->addWidget(mixer,1);
         drillBanner->setObjectName("drillBanner");
         auto progress=new QHBoxLayout(drillBanner);
         progress->setContentsMargins(16,8,16,8);
@@ -362,7 +413,9 @@ public:
     }
     void closeEvent(QCloseEvent* event) override {
         QMainWindow::closeEvent(event);
-        if (!event->isAccepted() || !windowSettings) return;
+        if (!event->isAccepted()) return;
+        stopWorkers();
+        if (!windowSettings) return;
         windowSettings->setValue("window/rememberSize",rememberSize->isChecked());
         if (rememberSize->isChecked()) {
             QSize normal = normalGeometry().size();
@@ -374,9 +427,65 @@ public:
         }
         windowSettings->sync();
     }
-    ~Window() {
-        for (auto worker : {&player,&scan,&video,&exporter,&detailScan}) worker->request_stop();
-        for (auto worker : {&player,&scan,&video,&exporter,&detailScan}) if (worker->joinable()) worker->join();
+    void stopWorkers() {
+        refresh.stop();
+        adjust.stop();
+        detailDelay.stop();
+        ++run;
+        ++generation;
+        ++viewId;
+        const auto workers={&stemWorker,&player,&scan,&video,&exporter,&detailScan};
+        for (auto worker : workers) worker->request_stop();
+        if (jobProgress) jobProgress->hide();
+        mixer->stopScans();
+        for (auto worker : workers) if (worker->joinable()) worker->join();
+    }
+    ~Window() override { stopWorkers(); }
+    void showCodecInfo() {
+        if (media.path.isEmpty()) return;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Codec information");
+        auto body=new QVBoxLayout(&dialog);
+        body->setContentsMargins(22,18,22,18);
+        body->setSpacing(10);
+        QFileInfo file(media.path);
+        auto title=new QLabel;
+        title->setObjectName("historyTitle");
+        title->setTextFormat(Qt::PlainText);
+        title->setText(file.fileName());
+        title->setToolTip(QDir::toNativeSeparators(file.absoluteFilePath()));
+        title->setWordWrap(true);
+        title->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        title->setFixedWidth(440);
+        body->addWidget(title);
+        auto section=[&](const QString& heading,const CodecInfo::Fields& fields){
+            if (fields.isEmpty()) return;
+            auto label=new QLabel(heading);
+            label->setObjectName("shortcutHeading");
+            body->addWidget(label);
+            auto rows=new QGridLayout;
+            rows->setColumnMinimumWidth(0,145);
+            rows->setColumnStretch(1,1);
+            rows->setVerticalSpacing(5);
+            int row=0;
+            for (const auto& [key,value] : fields) {
+                auto text=new QLabel;
+                text->setTextFormat(Qt::PlainText);
+                text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                text->setText(value);
+                text->setWordWrap(true);
+                rows->addWidget(new QLabel(key),row,0,Qt::AlignTop);
+                rows->addWidget(text,row++,1);
+            }
+            body->addLayout(rows);
+        };
+        auto details=codecInfo.file;
+        details.append({"Duration",stamp(media.duration)});
+        details.append({"File size",QLocale().formattedDataSize(file.size(),2)});
+        section("Original file",details);
+        section("Audio",codecInfo.audio);
+        section("Video",codecInfo.video);
+        dialog.exec();
     }
     void showAbout() {
         auto dialog = new QDialog(this);
@@ -417,7 +526,7 @@ public:
             details->addWidget(text,index,1);
         };
         row(0,"Platform","Windows 11 (x64)");
-        row(1,"Formats","MP3, WAV and MP4");
+        row(1,"Formats","MP3, WAV, FLAC and MP4");
         row(2,"Audio output","WASAPI Shared");
         row(3,"Interface",QString("Qt %1").arg(qVersion()));
         row(4,"Media engine",QString("FFmpeg %1").arg(QString::fromUtf8(av_version_info()).section('-',0,0)));
@@ -511,6 +620,8 @@ public:
         bool dark = theme->isChecked();
         updateThemeIcon(dark);
         line->dark = dark;
+        mixer->sync();
+        mixer->picture->update();
         line->update();
         QPalette pal = QApplication::style()->standardPalette();
         if (dark) {
@@ -525,12 +636,14 @@ public:
         setStyleSheet(QString(R"(
             QWidget { color:%1; background:%2; font: 10pt "Segoe UI"; }
             QMenuBar { padding:2px 12px; }
-            QPushButton,QComboBox,QCheckBox,QLabel#shortcutKey {
+            QPushButton,QComboBox,QCheckBox,QLabel#shortcutKey,QToolButton#stems {
                 selection-background-color:%5; alternate-background-color:%4;
             }
             QMenuBar QToolButton { border:none; border-radius:9px; background:transparent; }
             QMenuBar QToolButton:hover, QMenuBar QToolButton:focus { background:%3; }
             QMenu::item { padding:7px 22px; }
+            QMenu::item:disabled { color:%6; }
+            QMenu#stemsMenu::separator { height:1px; background:%4; margin:3px 9px; }
             QPushButton,QComboBox { background:%3; border:1px solid transparent;
                 border-radius:9px; padding:7px 11px; min-height:20px; }
             QComboBox { padding-right:20px; combobox-popup:0; }
@@ -541,6 +654,24 @@ public:
             QComboBox QAbstractItemView::item { padding:5px 8px; }
             QComboBox QAbstractItemView::item:selected { background:%5; color:%2; }
             QFrame#zoomDivider { background:%6; border:none; }
+            QToolButton#stems { padding:7px 17px 7px 10px; min-height:20px; border:1px solid transparent;
+                background:%3; border-radius:9px; }
+            QToolButton#stems:checked,QToolButton#stems:hover { color:%5; }
+            QToolButton#stems:disabled { color:%6; }
+            QToolButton#stems::menu-button { width:17px; border-left:1px solid %4; margin:5px 0; }
+            QCheckBox#stemCheck { spacing:7px; }
+            QCheckBox#stemCheck:disabled { color:%6; }
+            QCheckBox#stemCheck::indicator { width:18px; height:18px; border:none; background:transparent; }
+            QWidget#mixBar,QFrame#instrument { background:%3; border-radius:7px; }
+            QWidget#mixBar QLabel,QWidget#mixBar QCheckBox,QFrame#instrument QWidget { background:transparent; }
+            QWidget#mixBar QPushButton { padding:4px 9px; }
+            QWidget#mixBar QPushButton#listenMode { min-width:68px; font-weight:600; }
+            QFrame#instrument QPushButton { padding:0; min-height:18px; }
+            QFrame#instrument QPushButton:checked { background:%5; color:%2; }
+            QFrame#instrument QPushButton#mute:checked { background:#fa927c; color:#152330; }
+            QSplitter#mixSplit::handle:vertical { background:%4; margin:3px 0; }
+            QSplitter#mixSplit::handle:vertical:hover { background:%7; }
+            QLineEdit#stemPath { padding:6px; border:1px solid %4; background:%3; border-radius:5px; }
             QFrame#drillBanner { background:%3; border-radius:9px; }
             QFrame#drillBanner QLabel { background:transparent; font:600 11pt "Segoe UI"; }
             QFrame#drillBanner QLabel#liveSpeed { color:%5; font:bold 21pt "Consolas"; }
@@ -614,7 +745,8 @@ public:
         }
     }
     void updateWaveView() {
-        bool audio=media.audio && !media.video;
+        mixer->viewChanged();
+        bool audio=media.audio && !line->video;
         if (audio && playing && line->zoomed() && !line->detail.empty() &&
             line->visible==cachedViewSpan && line->offset>=line->detailStart &&
             line->offset+line->visible<=line->detailEnd) return;
@@ -717,6 +849,7 @@ public:
             line->setView(left,line->visible);
         }
         line->cursor = t;
+        mixer->sync();
         line->update();
     }
     void setRange(double a,double b) {
@@ -744,6 +877,7 @@ public:
         drillButton->setToolTip(valid ? "Practise a selection at increasing speeds" : "Select a range to start a drill");
         updateSaveControls();
         length->setText("Duration   "+stamp(b-a));
+        mixer->sync();
         line->update();
     }
     void mark(bool first) {
@@ -775,7 +909,7 @@ public:
     }
     Clip clip(bool apply) const {
         return {media,line->start,line->end,apply ? speed->value() : 1,
-                apply ? pitch->value()+cents->value()/100 : 0,loop->isChecked()};
+                apply ? pitch->value()+cents->value()/100 : 0,loop->isChecked(),mixer->live.load()};
     }
     void toggle() {
         if (playing) pause();
@@ -802,7 +936,7 @@ public:
         player=std::jthread([this,c,id=run,deviceId=output->currentData().toString(),
                              session=drilling ? &drill : nullptr](std::stop_token token){
             QString error;
-            try { play(c,token,position,volume,deviceId,tuning,session); }
+            try { play(c,token,position,volume,deviceId,tuning,session,&mixer->live); }
             catch (std::exception& e) { error=e.what(); }
             QMetaObject::invokeMethod(this,[this,id,error]{
                 if (id!=run) return;
@@ -859,9 +993,15 @@ public:
     }
     void browse() {
         auto path = QFileDialog::getOpenFileName(this,"Open recording or configuration",{},
-            "Media and configurations (*.mp3 *.wav *.wave *.mp4 *-CueSplice.json);;"
-            "CueSlice configurations (*-CueSplice.json *-CueSplice.json.mp3 *-CueSplice.json.wav *-CueSplice.json.wave *-CueSplice.json.mp4)");
+            "Media and configurations (*.mp3 *.wav *.wave *.flac *.mp4 *-CueSplice.json);;"
+            "FLAC audio (*.flac);;"
+            "CueSlice configurations (*-CueSplice.json *-CueSplice.json.mp3 *-CueSplice.json.wav *-CueSplice.json.wave *-CueSplice.json.flac *-CueSplice.json.mp4)");
         if (!path.isEmpty()) load(path);
+    }
+    QJsonObject currentConfiguration() const {
+        return config::document(media.path,{speed->value(),line->start,line->end,qRound(pitch->value()),
+            qRound(cents->value()),loop->isChecked(),effects->isChecked(),drill.settings},
+            mixer->state.size() ? mixer->state.json(media.path) : QJsonObject{});
     }
     void saveConfiguration() {
         if (media.path.isEmpty()) return;
@@ -871,8 +1011,7 @@ public:
                 QDir::toNativeSeparators(path),
                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         try {
-            config::write(media.path,{speed->value(),line->start,line->end,qRound(pitch->value()),
-                                qRound(cents->value()),loop->isChecked(),effects->isChecked(),drill.settings});
+            config::writeJson(path,currentConfiguration());
             rememberFile(path);
             status->setText("Saved "+QFileInfo(path).fileName());
             status->setToolTip(QDir::toNativeSeparators(path));
@@ -885,14 +1024,17 @@ public:
     }
     void load(QString path) {
         Media next;
+        CodecInfo nextInfo;
         config::Settings settings;
+        stems::State tracks;
         const bool isConfig=config::isConfiguration(path);
         try {
             if (isConfig) {
                 auto root=config::read(path);
-                next=inspect(config::mediaFor(path,root));
+                next=inspect(config::mediaFor(path,root),&nextInfo);
                 settings=config::settings(root,next.duration);
-            } else next=inspect(path);
+                tracks=stems::restore(root,next);
+            } else next=inspect(path,&nextInfo);
         }
         catch (std::exception& e) {
             if (testMode) throw;
@@ -902,6 +1044,7 @@ public:
         }
         rememberFile(path);
         saveConfig->setEnabled(true);
+        stemWorker.request_stop();
         pause();
         ++generation;
         scan.request_stop();
@@ -909,6 +1052,8 @@ public:
         scan={}; video={};
         pendingFrame=false;
         media=next;
+        codecInfo=std::move(nextInfo);
+        codecAction->setEnabled(true);
         position=0;
         line->duration=media.duration;
         line->video=media.video;
@@ -917,6 +1062,8 @@ public:
         line->setView(0,media.duration);
         line->image={};
         line->peaks.clear();
+        mixer->install(std::move(tracks),media.video);
+        updateWaveView();
         setRange(settings.start,settings.end);
         selectionOnly=false;
         speed->setValue(settings.speed);
@@ -957,20 +1104,127 @@ public:
                     if (stop.stop_requested()) return;
                     pendingFrame=true;
                     QMetaObject::invokeMethod(this,[this,id,image]{
-                        if (generation==id) { line->image=image; line->update(); pendingFrame=false; }
+                        if (generation==id) {
+                            line->image=image;
+                            if (mixer->state.visible) mixer->picture->update();
+                            else line->update();
+                            pendingFrame=false;
+                        }
                     });
                 });
             } catch (std::exception& e) { report(e.what()); }
         });
     }
     void updateSaveControls() {
+        updateStemControls();
         fileExport->setEnabled(media.duration>0 && !exporting);
         selectionExport->setEnabled(once->isEnabled() && !exporting);
         saveFile->setEnabled(fileExport->isEnabled());
         save->setEnabled(selectionExport->isEnabled());
     }
+    void updateStemControls() {
+        const auto& state=mixer->state;
+        bool populated=state.size()!=0;
+        importTracks->setEnabled(media.audio && !jobProgress);
+        mixer->importButton->setEnabled(importTracks->isEnabled());
+        generateTracks->setEnabled(media.audio && engine.available() && !jobProgress);
+        generateTracks->setToolTip(engine.available() ? "Separate the original audio" : "Local separation engine unavailable");
+        mixer->generateButton->setEnabled(generateTracks->isEnabled());
+        mixer->generateButton->setToolTip(generateTracks->toolTip());
+        cacheTracks->setEnabled(!jobProgress && !exporting);
+        saveTracks->setEnabled(populated && !exporting);
+        mixer->saveButton->setEnabled(saveTracks->isEnabled());
+        showTracks->setEnabled(media.audio);
+        showTracks->setChecked(state.visible);
+        stemsButton->setEnabled(media.audio);
+        stemsButton->setChecked(state.visible);
+        stemsButton->setText(!state.visible && state.active ? "Stems · Mix" : "Stems");
+        stemsButton->setToolTip(state.visible ? "Hide mixer (M)" : "Show mixer (M)");
+    }
+    void showMixer(bool visible) {
+        mixer->display(visible && media.audio,media.video);
+        updateWaveView();
+    }
+    void generateStems() {
+        if (!generateTracks->isEnabled()) return;
+        separation::Request req{media};
+        if (!separation::choose(this,req,line->start,line->end,engine.roles,engine.name)) return;
+        QStringList replaced;
+        for (int i : req.roles) if (mixer->state.tracks[i].media.audio) replaced<<stems::names[i];
+        if (req.roles.contains(stems::combinedGuitar)) {
+            for (int i : {0,1}) if (mixer->state.tracks[i].media.audio) replaced<<stems::names[i];
+        }
+        if (!replaced.isEmpty() && QMessageBox::question(this,"Replace mixer tracks?",
+            "Replace these tracks in the mixer? Existing files will be kept.\n\n"+replaced.join("\n"),
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        startGeneration(req);
+    }
+    void startGeneration(const separation::Request& req) {
+        if (jobProgress) return;
+        jobProgress=new QProgressDialog("Starting…","Cancel",0,100,this);
+        jobProgress->setWindowTitle("Generate stems");
+        jobProgress->setMinimumWidth(420);
+        jobProgress->setAutoClose(false);
+        jobProgress->setMinimumDuration(0);
+        jobProgress->setValue(0);
+        jobProgress->show();
+        connect(jobProgress,&QProgressDialog::canceled,this,[this]{stemWorker.request_stop();});
+        updateStemControls();
+        stemWorker=std::jthread([this,id=generation,req,backend=engine,root=stemCache](std::stop_token stop){
+            auto progress=[this,id](int percent,QString text){
+                QMetaObject::invokeMethod(this,[this,id,percent,text]{
+                    if (id!=generation || !jobProgress || jobProgress->wasCanceled()) return;
+                    jobProgress->setLabelText(text);
+                    jobProgress->setValue(percent);
+                });
+            };
+            QString error;
+            separation::Result result;
+            try { result=separation::render(req,backend,root,stop,progress); }
+            catch (const std::exception& e) { error=QString::fromUtf8(e.what()); }
+            QMetaObject::invokeMethod(this,[this,id,req,result,error,stop]{
+                jobProgress->hide();
+                jobProgress->deleteLater();
+                jobProgress=nullptr;
+                updateStemControls();
+                if (id!=generation) return;
+                if (stop.stop_requested()) { status->setText("Generation cancelled"); return; }
+                if (!error.isEmpty()) {
+                    status->setText(error);
+                    if (!testMode) QMessageBox::warning(this,"Cannot generate stems",error);
+                    return;
+                }
+                auto next=mixer->state;
+                if (req.roles.contains(stems::combinedGuitar)) {
+                    next.tracks[0]={};
+                    next.tracks[1]={};
+                }
+                for (int i : req.roles) next.tracks[i]={result.outputs[i]};
+                next.visible=next.active=true;
+                mixer->install(std::move(next),media.video);
+                updateWaveView();
+                status->setText((result.reused ? QString("Loaded cached stems") : QString("Generated stems"))+
+                                (req.partial() ? " · Selection only" : ""));
+            });
+        });
+    }
+    void importStems() {
+        if (!media.audio) return;
+        auto tracks=mixer->state;
+        if (!stems::importDialog(this,media,tracks)) return;
+        mixer->install(std::move(tracks),media.video);
+        updateWaveView();
+        status->setText(mixer->state.size() ? "Stems loaded  ·  M toggles mixer" : "Original audio");
+    }
+    bool isInput(const QString& path) const {
+        QFileInfo dest(path);
+        if (dest==QFileInfo(media.path)) return true;
+        for (auto& t : mixer->state.tracks)
+            if (t.media.audio && dest==QFileInfo(t.media.path)) return true;
+        return false;
+    }
     struct ExportRequest { Clip clip; QString path; };
-    ExportRequest prepareExport(Scope scope) const {
+    ExportRequest prepareExport(Scope scope,QString label={}) const {
         bool whole=scope==Scope::EntireFile;
         bool apply=effects->isChecked();
         Clip c=clip(apply);
@@ -980,24 +1234,105 @@ public:
             c.end=media.duration;
         }
         QFileInfo source(media.path);
-        QString ext=media.video?"mp4":source.suffix().toLower()=="mp3"?"mp3":"wav";
+        QString ext=source.suffix().toLower();
+        if (media.video) ext="mp4";
+        else if (ext!="mp3" && ext!="flac") ext="wav";
         QString stem=source.completeBaseName();
+        if (label.isEmpty() && c.mix) label="Mix";
+        if (!label.isEmpty()) stem+="-"+label;
+        if (c.mix) for (const auto& part : *c.mix)
+            c.media.channels=std::max(c.media.channels,part.source.channels);
         if (!whole) stem+="-clip";
         if (apply) {
             auto withSign=[](int n){ return (n>0 ? "+" : "")+QString::number(n); };
             stem+=QString("_SP%1,ST%2,CT%3").arg(QString::number(c.speed,'f',2),
                 withSign(qRound(pitch->value())),withSign(qRound(cents->value())));
-        } else if (whole) stem+="-copy";
+        } else if (whole && label.isEmpty()) stem+="-copy";
         return {c,source.absolutePath()+"/"+stem+"."+ext};
+    }
+    std::vector<ExportRequest> stemExports(const stems::SaveOptions& options) const {
+        std::vector<ExportRequest> jobs;
+        auto scope=options.selection ? Scope::Selection : Scope::EntireFile;
+        for (int i=0;i<=stems::count;++i) {
+            bool mix=i==stems::count;
+            if (mix ? !options.mix : !options.individual[i]) continue;
+            auto job=prepareExport(scope,mix ? QString("Mix") : "stem-"+stems::names[i]);
+            auto& c=job.clip;
+            if (mix) {
+                auto state=mixer->state;
+                state.active=true;
+                c.mix=state.mix();
+                for (const auto& part : *c.mix)
+                    c.media.channels=std::max(c.media.channels,part.source.channels);
+            } else {
+                const auto& track=mixer->state.tracks[i].media;
+                c.media.channels=track.channels;
+                c.mix=std::make_shared<Mix>(Mix{{track,1.f}});
+            }
+            stems::ExportLimits limits;
+            limits.include(media);
+            for (const auto& input : *c.mix) limits.include(input.source);
+            c.media.rate=limits.rate;
+            c.exportBits=limits.bits;
+            if (options.extension=="mp3") {
+                c.media.rate=stems::mp3Rate(limits.rate);
+                limits.kbps=std::min(limits.kbps,options.mp3Kbps);
+                c.mp3Kbps=limits.mp3Limit();
+            }
+            auto base=QFileInfo(job.path).completeBaseName();
+            job.path=QDir(options.folder).filePath(base+"."+options.extension);
+            if (isInput(job.path))
+                job.path=QDir(options.folder).filePath(base+"-copy."+options.extension);
+            jobs.push_back(std::move(job));
+        }
+        return jobs;
+    }
+    struct StemRecord { QString path; QJsonObject data; };
+    StemRecord stemRecord(const stems::SaveOptions& options) const {
+        auto snapshot=currentConfiguration();
+        snapshot["appVersion"]=APP_VERSION;
+        snapshot["sourceFile"]=QFileInfo(media.path).fileName();
+        snapshot["sourceDurationSeconds"]=media.duration;
+        snapshot["exportRange"]=QJsonObject{
+            {"scope",options.selection ? "selection" : "entireRecording"},
+            {"startSeconds",options.selection ? line->start : 0.0},
+            {"endSeconds",options.selection ? line->end : media.duration}
+        };
+        return {QDir(options.folder).filePath(stems::recordName(media)),snapshot};
+    }
+    void saveStems() {
+        if (exporting || !mixer->state.size()) return;
+        stems::SaveOptions options;
+        auto filenames=[this](const stems::SaveOptions& choices) {
+            QStringList files;
+            for (const auto& job : stemExports(choices)) files<<QFileInfo(job.path).fileName();
+            return files;
+        };
+        if (!stems::saveDialog(this,media,mixer->state,once->isEnabled(),effects->isChecked(),options,filenames)) return;
+        auto jobs=stemExports(options);
+        auto record=stemRecord(options);
+        QStringList existing;
+        for (auto& job : jobs) if (QFileInfo::exists(job.path)) existing<<QFileInfo(job.path).fileName();
+        if (QFileInfo::exists(record.path)) existing<<QFileInfo(record.path).fileName();
+        if (!existing.isEmpty() && QMessageBox::question(this,"Replace exported files?",
+                "Replace these existing files?\n\n"+existing.join("\n"),
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        startExport(std::move(jobs),"Saving stems…",std::move(record));
+    }
+    QStringList exportFilters(const QString& suggested) const {
+        QStringList filters;
+        if (media.video) filters<<"Video (*.mp4)";
+        if (media.audio) filters<<"Wave (*.wav)"<<"MP3 (*.mp3)"<<"FLAC (*.flac)";
+        auto suffix="(*."+QFileInfo(suggested).suffix()+")";
+        for (int i=1;i<filters.size();++i)
+            if (filters[i].endsWith(suffix)) { filters.move(i,0); break; }
+        return filters;
     }
     void exportAudioVideo(Scope scope) {
         if (exporting || !media.duration || (scope==Scope::Selection && !save->isEnabled())) return;
         auto [c,suggested]=prepareExport(scope);
         bool whole=scope==Scope::EntireFile;
-        QStringList filters;
-        if (media.video) filters<<"Video (*.mp4)";
-        if (media.audio) filters<<"Wave (*.wav)"<<"MP3 (*.mp3)";
-        if (suggested.endsWith(".mp3")) filters.move(1,0);
+        auto filters=exportFilters(suggested);
         QString title=whole ? "Save entire file" : "Save selection";
         QString path=QFileDialog::getSaveFileName(this,title+"  ·  "+stamp((c.end-c.start)/c.speed),
             suggested,filters.join(";;"));
@@ -1006,16 +1341,59 @@ public:
             QMessageBox::warning(this,"Reserved filename","Choose a different filename. The -CueSplice.json suffix is reserved for configuration files.");
             return;
         }
+        if (path.endsWith(".flac",Qt::CaseInsensitive)) {
+            stems::ExportLimits limits;
+            limits.include(media);
+            if (c.mix) for (const auto& part : *c.mix) limits.include(part.source);
+            c.media.rate=limits.rate;
+            c.exportBits=std::max(16,limits.bits);
+        }
+        startExport({{c,path}},whole ? "Saving entire file…" : "Saving selection…");
+    }
+    void startExport(std::vector<ExportRequest> jobs,const QString& title,StemRecord record={}) {
+        for (auto& job : jobs) if (isInput(job.path) || config::isConfiguration(job.path)) {
+            QMessageBox::warning(this,"Choose another destination","Cannot overwrite a source or configuration file.");
+            return;
+        }
         exporting=true;
         updateSaveControls();
         cancel->show();
-        status->setText(whole ? "Saving entire file…" : "Saving selection…");
-        exporter=std::jthread([this,c,path](std::stop_token stop){
+        status->setText(title);
+        exporter=std::jthread([this,jobs=std::move(jobs),record=std::move(record)](std::stop_token stop) mutable {
             QString message;
+            int saved=0;
             try {
-                saveClip(c,path,stop);
-                message=stop.stop_requested()?"Export cancelled":"Saved "+path;
-            } catch (std::exception& e) { message="Export failed: "+QString::fromUtf8(e.what()); }
+                QJsonArray files;
+                auto localTime=[](QDateTime time) {
+                    return time.toOffsetFromUtc(time.offsetFromUtc()).toString(Qt::ISODateWithMs);
+                };
+                for (const auto& job : jobs) {
+                    if (stop.stop_requested()) break;
+                    saveClip(job.clip,job.path,stop);
+                    if (stop.stop_requested()) break;
+                    ++saved;
+                    if (!record.path.isEmpty()) {
+                        QFileInfo file(job.path);
+                        QJsonObject output{{"fileName",file.fileName()},
+                            {"createdAtLocal",localTime(file.lastModified())},
+                            {"sampleRateHz",job.clip.media.rate}};
+                        if (file.suffix()=="mp3") output["bitrateKbps"]=job.clip.mp3Kbps;
+                        else output["bitDepth"]=job.clip.exportBits;
+                        files.append(output);
+                    }
+                }
+                if (stop.stop_requested()) message=QString("Export cancelled · %1 saved").arg(saved);
+                else if (!record.path.isEmpty()) {
+                    record.data["createdAtLocal"]=localTime(QDateTime::currentDateTime());
+                    record.data["exportedFiles"]=files;
+                    config::writeJson(record.path,record.data);
+                    message=QString("Saved %1 files in %2").arg(saved+1).arg(QFileInfo(record.path).absolutePath());
+                }
+                else if (jobs.size()==1) message="Saved "+jobs.front().path;
+                else message=QString("Saved %1 files in %2").arg(saved).arg(QFileInfo(jobs.front().path).absolutePath());
+            } catch (std::exception& e) {
+                message=QString("Export failed after %1 saved: %2").arg(saved).arg(QString::fromUtf8(e.what()));
+            }
             QMetaObject::invokeMethod(this,[this,message]{
                 exporting=false;
                 updateSaveControls();
@@ -1046,8 +1424,10 @@ int main(int argc,char** argv) {
     bool testing=args.size()==2 && args[1]=="--test";
     bool inspectBorders=args.size()==2 && args[1]=="--check-borders";
     bool inspectDrill=args.size()==2 && args[1]=="--check-drill";
-    Window window(testing || inspectBorders || inspectDrill);
+    bool inspectShutdown=args.size()==2 && args[1]=="--check-shutdown";
+    Window window(testing || inspectBorders || inspectDrill || inspectShutdown);
     if (testing) return testApp(window,app.applicationDirPath()+"/../build/native/fixtures");
+    if (inspectShutdown) return checkShutdown(window);
     window.show();
     if (inspectBorders) return checkLiveBorders(window);
     if (inspectDrill) return checkLiveDrill(window);

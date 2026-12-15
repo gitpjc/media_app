@@ -14,7 +14,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QtEndian>
-#include <QProcess>
+#include "workerprocess.h"
 #include <QTemporaryFile>
 #include <QFileInfo>
 
@@ -152,7 +152,7 @@ std::vector<AudioDevice> audioDevices() {
 
 void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
           const std::atomic<float>& volume, const QString& deviceId,
-          const std::atomic<Tuning>& tuning, DrillSession* drill) {
+          const std::atomic<Tuning>& tuning, DrillSession* drill, const LiveMix* live) {
     int pass=drill ? drill->audiblePass.load() : 0;
     auto nextPass=[&]{ return drill ? drill->settings.advance(pass) : c.loop; };
     double from=drill ? time.load() : c.start;
@@ -206,7 +206,9 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
     part.start=from;
     while (!stop.stop_requested()) {
         Tuning requested=settingsForPass();
-        if (requested!=active) cache.clear();
+        auto mix=live ? live->load() : c.mix;
+        if (requested!=active || mix!=part.mix) cache.clear();
+        part.mix=mix;
         active=requested;
         part.speed=active.percent/100.;
         part.semitones=active.cents/100.;
@@ -225,7 +227,9 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
                     WaitForSingleObject(device.event,25);
                     continue;
                 }
-                if (transition.empty() && count>=fade && settingsForPass()!=active && device.written>first) {
+                // A drill takes mixer changes on the next pass, without resetting its count-in.
+                bool remix=live && !drill && live->load()!=part.mix;
+                if (transition.empty() && count>=fade && (settingsForPass()!=active || remix) && device.written>first) {
                     transition.assign(data,data+2*fade);
                     decode.request_stop();
                     return;
@@ -270,9 +274,11 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
 void saveClip(const Clip& c, const QString& path, std::stop_token stop) {
     QFileInfo dest(path);
     if (dest == QFileInfo(c.media.path)) throw std::runtime_error("Choose a different file from the source.");
+    if (c.mix) for (const auto& input : *c.mix)
+        if (dest==QFileInfo(input.source.path)) throw std::runtime_error("Choose a different file from the imported stem.");
     auto ext = dest.suffix().toLower();
     bool video = ext == "mp4";
-    if ((video && !c.media.video) || (!video && (!c.media.audio || (ext != "mp3" && ext != "wav"))))
+    if ((video && !c.media.video) || (!video && (!c.media.audio || (ext != "mp3" && ext != "wav" && ext != "flac"))))
         throw std::runtime_error("Choose a supported file extension.");
     QString work;
     {
@@ -295,11 +301,20 @@ void saveClip(const Clip& c, const QString& path, std::stop_token stop) {
              << "-crf" << "18" << "-movflags" << "+faststart";
     if (c.media.audio) {
         args << "-map" << (video ? "1:a:0" : "0:a:0") << "-c:a";
-        if (ext == "wav") args << "pcm_s24le";
-        else args << (video ? "aac" : "libmp3lame") << "-b:a" << "192k";
+        if (ext == "wav") args << (c.exportBits==8 ? "pcm_u8" : c.exportBits==16 ? "pcm_s16le" : "pcm_s24le");
+        else if (ext == "flac") {
+            if (c.exportBits<16) throw std::runtime_error("Use WAV to preserve 8-bit audio.");
+            args << "flac" << "-sample_fmt" << (c.exportBits==16 ? "s16" : "s32")
+                 << "-bits_per_raw_sample" << QString::number(c.exportBits);
+        }
+        else if (video) args << "aac" << "-b:a" << "192k";
+        else {
+            if (!c.mp3Kbps) throw std::runtime_error("MP3 is unavailable at this source quality. Choose WAV.");
+            args << "libmp3lame" << "-b:a" << QString::number(c.mp3Kbps)+"k";
+        }
     }
     args << work;
-    QProcess encoder;
+    WorkerProcess encoder;
     encoder.start(QCoreApplication::applicationDirPath() + "/ffmpeg.exe", args);
     if (!encoder.waitForStarted()) throw std::runtime_error("Cannot start bundled FFmpeg.");
     auto fail = [&] {

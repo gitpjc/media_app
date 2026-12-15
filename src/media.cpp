@@ -1,5 +1,6 @@
 #include "media.h"
 #include <QFileInfo>
+#include <QLocale>
 #include <SoundTouch.h>
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
@@ -25,7 +27,7 @@ struct Input {
     AVFormatContext* ctx = nullptr;
     explicit Input(const QString& path) {
         AVDictionary* options = nullptr;
-        av_dict_set(&options, "format_whitelist", "mp3,wav,mov,mp4,m4a,3gp,3g2,mj2", 0);
+        av_dict_set(&options, "format_whitelist", "mp3,wav,flac,mov,mp4,m4a,3gp,3g2,mj2", 0);
         av_dict_set(&options, "protocol_whitelist", "file", 0);
         int opened = avformat_open_input(&ctx, path.toUtf8().constData(), nullptr, &options);
         av_dict_free(&options);
@@ -62,6 +64,9 @@ struct Decoder {
         codec = avcodec_alloc_context3(decoder);
         if (!codec) throw std::bad_alloc();
         check(avcodec_parameters_to_context(codec, stream->codecpar));
+        // FFmpeg needs the packet time base to advance the first timestamp
+        // by the MP3 encoder delay after trimming the leading padding.
+        codec->pkt_timebase=stream->time_base;
         codec->thread_count = 2;
         check(avcodec_open2(codec, decoder, nullptr));
     }
@@ -183,8 +188,58 @@ public:
 };
 }
 
-Media inspect(const QString& path) {
-    if (!QFileInfo(path).isFile()) throw std::runtime_error("Choose a local MP3, WAV or MP4 file.");
+// Read source stream metadata before playback downmixing or resampling.
+static CodecInfo describe(AVFormatContext* ctx,int audio,int video) {
+    CodecInfo info;
+    auto bitrate=[](CodecInfo::Fields& fields,const QString& label,int64_t rate){
+        if (rate>0) fields.append({label,QString::number(rate/1000.,'f',1)+" kb/s"});
+    };
+    auto codec=[&](CodecInfo::Fields& fields,const AVCodecParameters* params){
+        auto id=params->codec_id;
+        QString name=QString::fromLatin1(avcodec_get_name(id)).toUpper();
+        if (id==AV_CODEC_ID_H264) name="H.264 / AVC";
+        else if (id==AV_CODEC_ID_HEVC) name="H.265 / HEVC";
+        else if (id==AV_CODEC_ID_FLAC) name="FLAC (lossless)";
+        else if (auto desc=avcodec_descriptor_get(id); desc && desc->long_name)
+            name=QString::fromUtf8(desc->long_name);
+        fields.append({"Codec",name});
+        if (auto profile=avcodec_profile_name(id,params->profile))
+            fields.append({"Profile",QString::fromUtf8(profile)});
+        bitrate(fields,"Bit rate",params->bit_rate);
+    };
+    QString format=QString::fromLatin1(ctx->iformat->name);
+    info.file.append({"Container",format.startsWith("mov,") ? QString("MP4 / QuickTime") : format.toUpper()});
+    bitrate(info.file,"Overall bit rate",ctx->bit_rate);
+    if (audio>=0) {
+        auto p=ctx->streams[audio]->codecpar;
+        codec(info.audio,p);
+        info.audio.append({"Sample rate",QLocale().toString(p->sample_rate)+" Hz"});
+        char layout[128]{};
+        av_channel_layout_describe(&p->ch_layout,layout,sizeof layout);
+        QString channels=QString::number(p->ch_layout.nb_channels);
+        if (p->ch_layout.order!=AV_CHANNEL_ORDER_UNSPEC && *layout)
+            channels+="  ·  "+QString::fromUtf8(layout);
+        info.audio.append({"Channels",channels});
+        int bits=p->bits_per_raw_sample>0 ? p->bits_per_raw_sample : av_get_bits_per_sample(p->codec_id);
+        if (bits>0) info.audio.append({"Bit depth",QString::number(bits)+" bit"});
+    }
+    if (video>=0) {
+        auto stream=ctx->streams[video];
+        auto p=stream->codecpar;
+        codec(info.video,p);
+        if (p->width && p->height)
+            info.video.append({"Resolution",QString("%1 × %2").arg(p->width).arg(p->height)});
+        auto fps=stream->avg_frame_rate;
+        if (fps.num>0 && fps.den>0)
+            info.video.append({"Average frame rate",QString::number(av_q2d(fps),'g',6)+" fps"});
+        if (auto pixel=av_get_pix_fmt_name(static_cast<AVPixelFormat>(p->format)))
+            info.video.append({"Pixel format",QString::fromLatin1(pixel)});
+    }
+    return info;
+}
+
+Media inspect(const QString& path,CodecInfo* info) {
+    if (!QFileInfo(path).isFile()) throw std::runtime_error("Choose a local MP3, WAV, FLAC or MP4 file.");
     Input in(path);
     int a = in.stream(AVMEDIA_TYPE_AUDIO), v = in.stream(AVMEDIA_TYPE_VIDEO);
     if ((a < 0 && v < 0) || in.ctx->duration <= 0)
@@ -194,23 +249,110 @@ Media inspect(const QString& path) {
         auto params = in.ctx->streams[a]->codecpar;
         m.rate = params->sample_rate;
         m.channels = std::min(2, params->ch_layout.nb_channels);
+        m.bitDepth=params->bits_per_raw_sample>0 ? params->bits_per_raw_sample :
+                   av_get_bits_per_sample(params->codec_id);
+        const auto desc=avcodec_descriptor_get(params->codec_id);
+        if (desc && (desc->props & AV_CODEC_PROP_LOSSY) && !(desc->props & AV_CODEC_PROP_LOSSLESS))
+            m.lossyKbps=params->bit_rate>=1000 ? int(params->bit_rate/1000) : -1;
         if (!m.rate || !m.channels) throw std::runtime_error("Invalid audio format.");
     }
+    if (info) *info=describe(in.ctx,a,v);
     return m;
 }
 
+namespace {
+// Pull one decoded block at a time. A shared sample cursor lets different
+// codecs, packet sizes and sample rates feed a single, bounded mix buffer.
+struct AudioReader {
+    Decoder decoder;
+    SwrContext* converter=nullptr;
+    int channels, hz;
+    int64_t first, last;
+    bool done=false;
+    std::vector<float> samples;
+    size_t used=0;
+
+    AudioReader(const Media& m,const Clip& clip,int rate,int ch)
+        : decoder(m,AVMEDIA_TYPE_AUDIO),channels(ch),hz(m.rate),
+          first(std::llround(clip.start*hz)),last(std::llround(clip.end*hz)) {
+        decoder.open();
+        if (clip.start>1) decoder.seek(clip.start-1);
+        AVChannelLayout layout{};
+        av_channel_layout_default(&layout,ch);
+        auto codec=decoder.codec;
+        check(swr_alloc_set_opts2(&converter,&layout,AV_SAMPLE_FMT_FLT,rate,
+            &codec->ch_layout,codec->sample_fmt,codec->sample_rate,0,nullptr));
+        int result=swr_init(converter);
+        if (result<0) swr_free(&converter);
+        check(result);
+    }
+    ~AudioReader() { swr_free(&converter); }
+
+    bool convert(const uint8_t** data,int frames) {
+        int size=swr_get_out_samples(converter,frames);
+        check(size);
+        samples.resize(size_t(size+1)*channels);
+        auto out=reinterpret_cast<uint8_t*>(samples.data());
+        int n=swr_convert(converter,&out,size+1,data,frames);
+        check(n);
+        samples.resize(size_t(n)*channels);
+        used=0;
+        return n>0;
+    }
+    bool next(std::stop_token stop) {
+        if (done) return false;
+        while (!stop.stop_requested() && decoder.next()) {
+            auto f=decoder.frame;
+            auto base=std::llround(decoder.pts*hz);
+            if (base>=last) break;
+            int skip=int(std::max<int64_t>(0,first-base));
+            int count=int(std::min<int64_t>(f->nb_samples,last-base))-skip;
+            if (count<=0) continue;
+            auto codec=decoder.codec;
+            bool planar=av_sample_fmt_is_planar(codec->sample_fmt);
+            int ch=codec->ch_layout.nb_channels;
+            int offset=skip*av_get_bytes_per_sample(codec->sample_fmt)*(planar ? 1 : ch);
+            const uint8_t* planes[64]{};
+            if (ch>64) throw std::runtime_error("Too many channels.");
+            for (int i=0;i<(planar ? ch : 1);++i) planes[i]=f->extended_data[i]+offset;
+            if (convert(planes,count)) return true;
+        }
+        done=true;
+        return !stop.stop_requested() && convert(nullptr,0);
+    }
+    void add(float* output,size_t remaining,float gain,std::stop_token stop) {
+        while (remaining) {
+            if (used==samples.size() && !next(stop)) return;
+            size_t n=std::min(remaining,samples.size()-used);
+            for (size_t i=0;i<n;++i) output[i]+=samples[used+i]*gain;
+            used+=n;
+            output+=n;
+            remaining-=n;
+        }
+    }
+};
+
+void mixBlocks(const Clip& c,int rate,int channels,std::stop_token stop,const Samples& send) {
+    std::vector<std::unique_ptr<AudioReader>> readers;
+    for (const auto& input : *c.mix)
+        readers.push_back(std::make_unique<AudioReader>(input.source,c,rate,channels));
+    auto left=std::llround(c.end*rate)-std::llround(c.start*rate);
+    std::vector<float> sum(1024*channels);
+    while (left>0 && !stop.stop_requested()) {
+        int n=int(std::min<int64_t>(1024,left));
+        std::fill_n(sum.data(),n*channels,0.f);
+        for (size_t i=0;i<readers.size();++i)
+            readers[i]->add(sum.data(),size_t(n)*channels,c.mix->at(i).gain,stop);
+        if (!stop.stop_requested()) send(sum.data(),n);
+        left-=n;
+    }
+}
+}
+
 void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, const Samples& send) {
-    Decoder d(c.media, AVMEDIA_TYPE_AUDIO);
-    d.open();
-    if (c.start > 1) d.seek(c.start - 1);
     AVChannelLayout layout{};
-    av_channel_layout_default(&layout, channels);
-    SwrContext* raw = nullptr;
-    check(swr_alloc_set_opts2(&raw, &layout, AV_SAMPLE_FMT_FLT, rate,
-        &d.codec->ch_layout, d.codec->sample_fmt, d.codec->sample_rate, 0, nullptr));
-    auto release = [](SwrContext* p){ swr_free(&p); };
-    std::unique_ptr<SwrContext, decltype(release)> swr(raw, release);
-    check(swr_init(raw));
+    av_channel_layout_default(&layout,channels);
+    auto release=[](SwrContext* p){ swr_free(&p); };
     // Stretch without changing pitch, then apply a band-limited rate change.
     // Compensate tempo using the same rational ratio as the resampler.
     PeakGuard guard(send,rate,channels);
@@ -259,10 +401,11 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
         // SoundTouch's rate stays at unity. The pitch resampler filters instead.
         fx.setSetting(SETTING_USE_AA_FILTER,0);
     }
-    std::vector<float> converted, processed(4096 * channels);
+    std::vector<float> processed(4096 * channels);
     auto emitSamples = [&](const float* data, int count) {
         if (!c.changed()) {
-            if (count) send(data, count);
+            if (count && c.mix) guard.put(data,count);
+            else if (count) send(data, count);
             return;
         }
         inputCount+=count;
@@ -276,35 +419,13 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
         while (auto n = fx.receiveSamples(processed.data(), 4096)) transpose(processed.data(), n);
         if (!count) transpose(nullptr,0);
     };
-    auto convert = [&](const uint8_t** data, int frames) {
-        int size = swr_get_out_samples(raw, frames);
-        check(size);
-        converted.resize(size_t(size + 1) * channels);
-        auto out = reinterpret_cast<uint8_t*>(converted.data());
-        int n = swr_convert(raw, &out, size + 1, data, frames);
-        check(n);
-        if (n) emitSamples(converted.data(), n);
-    };
-    int hz = d.codec->sample_rate;
-    auto first = std::llround(c.start * hz), last = std::llround(c.end * hz);
-    while (!stop.stop_requested() && d.next()) {
-        AVFrame* f = d.frame;
-        auto base = std::llround(d.pts * hz);
-        if (base >= last) break;
-        int skip = int(std::max(0LL, first - base));
-        int count = int(std::min<long long>(f->nb_samples, last - base)) - skip;
-        if (count <= 0) continue;
-        bool planar = av_sample_fmt_is_planar(d.codec->sample_fmt);
-        int ch = d.codec->ch_layout.nb_channels;
-        int offset = skip * av_get_bytes_per_sample(d.codec->sample_fmt) * (planar ? 1 : ch);
-        const uint8_t* planes[64]{};
-        if (ch > 64) throw std::runtime_error("Too many channels.");
-        for (int i = 0; i < (planar ? ch : 1); ++i) planes[i] = f->extended_data[i] + offset;
-        convert(planes, count);
+    if (c.mix) mixBlocks(c,rate,channels,stop,emitSamples);
+    else {
+        AudioReader reader(c.media,c,rate,channels);
+        while (reader.next(stop)) emitSamples(reader.samples.data(),int(reader.samples.size()/channels));
     }
     if (!stop.stop_requested()) {
-        convert(nullptr, 0);
-        emitSamples(nullptr, 0);
+        emitSamples(nullptr,0);
         guard.finish();
     }
 }

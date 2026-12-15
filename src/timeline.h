@@ -25,6 +25,9 @@ public:
     std::function<void()> viewChanged;
     QImage image;
     bool video = false, dark = true;
+    bool lane=false, rulerOnly=false, dim=false;
+    QColor trackColor;
+    Timeline* master=nullptr;
     QTimer boundaryTimer;
     bool editingStart = false;
     std::function<void(double)> seek;
@@ -85,8 +88,10 @@ public:
         pan->setGeometry(18,height()-20,width()-36,16);
     }
     void wheelEvent(QWheelEvent* e) override {
-        if (!duration || video || !e->angleDelta().y()) { e->ignore(); return; }
-        zoom(std::exp2(e->angleDelta().y()/120.),at(qRound(e->position().x())));
+        if (!duration || video || !e->angleDelta().y() || (lane && !e->modifiers().testFlag(Qt::ControlModifier))) {
+            e->ignore(); return;
+        }
+        (master ? master : this)->zoom(std::exp2(e->angleDelta().y()/120.),at(qRound(e->position().x())));
         e->accept();
     }
     void paintEvent(QPaintEvent*) override {
@@ -109,28 +114,30 @@ public:
             p.drawText(0, cy, width(), 40, Qt::AlignCenter, "Drop a recording here");
             p.setFont(QFont("Segoe UI", 10));
             p.setPen(muted);
-            p.drawText(0, cy+42, width(), 26, Qt::AlignCenter, "MP3, WAV or MP4    ·    Click to browse");
+            p.drawText(0, cy+42, width(), 26, Qt::AlignCenter, "MP3, WAV, FLAC or MP4    ·    Click to browse");
             return;
         }
-        int top = ruler();
+        int top = lane ? -23 : ruler();
         if (video && !image.isNull()) {
             QSize size = image.size().scaled(width(), top, Qt::KeepAspectRatio);
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.drawImage(QRect((width()-size.width())/2, (top-size.height())/2, size.width(), size.height()), image);
         }
         p.setFont(QFont("Consolas", 9));
-        int bottom=height()-(zoomed()?24:9);
+        int bottom=height()-(lane ? 3 : zoomed()?24:9);
         int mid = (top+25+bottom)/2;
-        int ticks = width()/115;
+        int ticks = std::max(1,width()/115);
         for (int i=0; i<=ticks; ++i) {
             double t = offset+visible*i/ticks;
             p.setPen(grid);
-            p.drawLine(x(t), top+25, x(t), bottom);
+            if (!rulerOnly) p.drawLine(x(t),top+25,x(t),bottom);
+            if (lane) continue;
             p.setPen(muted);
             QString label = stamp(t);
             if (duration < 3600) label.remove(0,3);
             p.drawText(qBound(4,x(t)-45,width()-94), top,90,25,Qt::AlignCenter,label);
         }
+        if (rulerOnly) return;
         p.setPen(grid);
         p.drawLine(18,mid,width()-18,mid);
         int span = width()-36;
@@ -139,7 +146,11 @@ public:
         double first=detail.empty() ? offset : std::max(0.,offset-detailStart);
         first=first/sourceSpan*bins.size();
         double step=bins.size()*visible/sourceSpan/span;
-        const QColor upcoming(dark ? "#7297b3" : "#60819e");
+        QColor upcoming(dark ? "#7297b3" : "#60819e");
+        if (lane) {
+            upcoming=dark ? trackColor : trackColor.darker(160);
+            if (dim) upcoming.setAlpha(90);
+        }
         int playX=x(cursor);
         for (int i=0; !bins.empty() && i<span; ++i) {
             size_t begin=size_t(first+i*step);
@@ -151,7 +162,7 @@ public:
             }
             if (peak.low>peak.high) continue;
             auto y=[&](float value){ return mid-qRound(qBound(-1.f,value,1.f)*(bottom-mid-2)); };
-            p.setPen(i+18 < playX ? accent : upcoming);
+            p.setPen(!lane && i+18 < playX ? accent : upcoming);
             p.drawLine(i+18,y(peak.high),i+18,y(peak.low)+1);
         }
         if (end > start) {
@@ -162,7 +173,7 @@ public:
             for (double edge : {start,end}) {
                 if (!containsTime(edge)) continue;
                 p.fillRect(x(edge)-1,top+25,2,bottom-top-25,accent);
-                p.fillRect(x(edge)-4,top+25,8,13,accent);
+                if (!lane) p.fillRect(x(edge)-4,top+25,8,13,accent);
             }
         }
         if (containsTime(cursor)) p.fillRect(playX-1,top+21,2,bottom-top-17,QColor("#ff9560"));
