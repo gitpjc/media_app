@@ -41,6 +41,42 @@ int checkLiveBorders(Window& window) {
     });
     return qApp->exec();
 }
+int checkLiveDrill(Window& window) {
+    QString folder=qApp->applicationDirPath()+"/../build/native/fixtures/";
+    if (!QFileInfo::exists(folder+"quiet.wav")) return 2;
+    window.load(folder+"quiet.wav");
+    window.setRange(0.1,0.5);
+    window.drill.settings={60,70,5,2,false};
+    window.drillButton->click();
+    auto dialog=static_cast<DrillDialog*>(window.findChild<QDialog*>());
+    QTimer::singleShot(300,dialog,[=]{ dialog->finish->showPopup(); });
+    QTimer::singleShot(700,dialog,[=]{
+        dialog->finish->view()->window()->grab().save(folder+"drill-menu-dark.png");
+        dialog->finish->hidePopup();
+        dialog->begin->click();
+    });
+    QTimer::singleShot(1750,&window,[&]{ window.drillBanner->grab().save(folder+"count-in.png"); });
+    QTimer::singleShot(4350,&window,[&]{ window.grab().save(folder+"drill-live.png"); });
+    QTimer::singleShot(5150,&window,[&]{
+        window.drillBanner->grab().save(folder+"drill-next.png");
+        window.stopDrill();
+        window.theme->setChecked(false);
+        window.drillButton->click();
+    });
+    QTimer::singleShot(5450,&window,[&]{
+        auto setup=static_cast<DrillDialog*>(window.findChild<QDialog*>());
+        setup->finish->setCurrentIndex(1);
+        setup->finish->showPopup();
+    });
+    QTimer::singleShot(5750,&window,[&]{
+        auto setup=static_cast<DrillDialog*>(window.findChild<QDialog*>());
+        setup->finish->view()->window()->grab().save(folder+"drill-menu-light.png");
+        setup->finish->hidePopup();
+        setup->reject();
+        window.close();
+    });
+    return qApp->exec();
+}
 // Build verification uses only local, synthetic test signals.
 int testApp(Window& window, const QString& folder) {
     QDir().mkpath(folder);
@@ -118,6 +154,108 @@ int testApp(Window& window, const QString& folder) {
         QTemporaryDir settings(folder+"/theme-XXXXXX");
         require(settings.isValid(),"Temporary theme settings");
         auto ini=settings.filePath("test.ini");
+        {
+            Window editor(true);
+            require(!editor.saveConfig->isEnabled(),"Configuration save requires an open recording");
+            const auto fileMenu=editor.menuBar()->actions().first()->menu()->actions();
+            require(fileMenu.indexOf(editor.saveConfig)==fileMenu.indexOf(editor.selectionExport)+1,
+                    "Save configuration follows Save selection");
+            for (const auto& original : {wave,mp3,movie}) {
+                auto ext=QFileInfo(original).suffix();
+                auto base=settings.filePath("Lesson 2.練習 "+ext);
+                auto recording=base+"."+ext;
+                auto path=base+"-CueSplice.json";
+                require(QFile::copy(original,recording),"Create isolated configuration fixture");
+                editor.load(recording);
+                editor.speed->setValue(0.85);
+                editor.pitch->setValue(-3);
+                editor.cents->setValue(17);
+                editor.effects->setChecked(true);
+                editor.setRange(0.125,1.875);
+                editor.loop->setChecked(true);
+                editor.drill.settings={55,105,7,4,true,137};
+                bool confirmed=false;
+                QTimer::singleShot(50,&editor,[&]{
+                    auto message=editor.findChild<QMessageBox*>();
+                    if (!message) return;
+                    confirmed=message->windowTitle()=="Configuration saved" &&
+                              message->text().contains(QDir::toNativeSeparators(path)) && QFileInfo::exists(path);
+                    if (ext=="mp3") message->grab().save(folder+"/configuration-saved.png");
+                    message->accept();
+                });
+                editor.saveConfig->trigger();
+                require(confirmed,"Save confirmation displays the committed JSON path");
+                require(QFileInfo::exists(path) && editor.recentFiles.first()==path,
+                        "Configuration filename ends in -CueSplice.json");
+                auto root=config::read(path);
+                require(root["mediaExtension"].toString()==ext && !QFileInfo::exists(path+"."+ext),
+                        "Media extension stored inside JSON only");
+                editor.speed->setValue(1);
+                editor.pitch->setValue(0);
+                editor.cents->setValue(0);
+                editor.effects->setChecked(false);
+                editor.setRange(0,0);
+                editor.drill.settings={};
+                editor.load(path);
+                const auto& d=editor.drill.settings;
+                require(editor.media.path==recording && editor.speed->value()==0.85 &&
+                        editor.pitch->value()==-3 && editor.cents->value()==17 && editor.effects->isChecked() &&
+                        editor.line->start==0.125 && editor.line->end==1.875 && editor.loop->isChecked() &&
+                        !editor.playing && editor.position==0.125 && editor.drillButton->isEnabled() &&
+                        d.initial==55 && d.target==105 && d.step==7 && d.repeats==4 && d.keepLooping && d.bpm==137,
+                        "Restore recording, controls, selection and drill");
+                if (ext=="mp3") config::write(mp3,config::settings(root,editor.media.duration));
+                editor.load(recording);
+                require(editor.speed->value()==1 && editor.pitch->value()==0 && editor.cents->value()==0 &&
+                        editor.tuning.load()==Tuning{100,0} && !editor.effects->isChecked() &&
+                        !editor.playing && editor.position==0 && !editor.loop->isChecked() &&
+                        editor.line->start==0 && editor.line->end==0 && !editor.drillButton->isEnabled() &&
+                        d.initial==60 && d.target==100 && d.step==5 && d.repeats==3 && !d.keepLooping && d.bpm==120,
+                        "Opening the same recording after its configuration restores all media defaults");
+                root["mediaExtension"]="../outside.mp3";
+                bool invalid=false;
+                try { config::mediaFor(path,root); } catch (const std::exception&) { invalid=true; }
+                require(invalid,"Reject paths in mediaExtension");
+                root.remove("mediaExtension");
+                root["formatVersion"]="1.0.0";
+                QFile legacy(path+"."+ext);
+                require(legacy.open(QIODevice::WriteOnly),"Create previous format fixture");
+                legacy.write(QJsonDocument(root).toJson());
+                legacy.close();
+                editor.load(legacy.fileName());
+                require(editor.media.path==recording && editor.speed->value()==0.85,"Open legacy configuration");
+                auto orphan=settings.filePath(ext+"-missing-CueSplice.json");
+                require(QFile::copy(path,orphan),"Create orphan configuration");
+                bool missing=false;
+                try { editor.load(orphan); }
+                catch (const std::exception& e) { missing=QString::fromUtf8(e.what()).contains("missing."+ext); }
+                require(missing && editor.media.path==recording && editor.line->end==1.875,
+                        "Missing recording identified without changing selection");
+                if (ext=="mp3") {
+                    bool warned=false;
+                    QTimer::singleShot(50,&editor,[&]{
+                        auto warning=editor.findChild<QMessageBox*>();
+                        if (!warning) return;
+                        warned=warning->windowTitle()=="Cannot open configuration" &&
+                               warning->text().contains("missing.mp3");
+                        warning->grab().save(folder+"/missing-recording.png");
+                        warning->accept();
+                    });
+                    editor.testMode=false;
+                    editor.load(orphan);
+                    editor.testMode=true;
+                    require(warned,"Missing recording dialog displays the expected file");
+                }
+                config::write(recording,{1,0,99,0,0,false,false,{}});
+                bool rejected=false;
+                try { editor.load(path); }
+                catch (const std::exception& e) { rejected=QString::fromUtf8(e.what()).contains("endSeconds"); }
+                require(rejected && editor.speed->value()==0.85,"Reject out-of-range configuration before applying it");
+                config::write(recording,{1,0,0,0,0,false,false,{}});
+                editor.load(path);
+                require(!editor.loop->isChecked() && !editor.drillButton->isEnabled(),"Restore empty selection");
+            }
+        }
         auto sizeIni=settings.filePath("window.ini");
         {
             QSettings prefs(sizeIni,QSettings::IniFormat);
@@ -360,6 +498,18 @@ int testApp(Window& window, const QString& folder) {
         };
         require(waitUntil([&]{ return !window.line->peaks.empty(); }),"Waveform");
         window.grab().save(folder+"/wave.png");
+        require(window.zoomLabel->isVisible() && window.zoomDivider->isVisible() &&
+                window.zoomLabel->geometry().right()<window.zoomOut->x() &&
+                window.fit->geometry().right()<window.zoomDivider->x(),"Audio zoom label and divider placement");
+        const bool previousTheme=window.theme->isChecked();
+        window.theme->setFocus(Qt::TabFocusReason);
+        for (bool dark : {true,false}) {
+            window.theme->setChecked(dark);
+            window.grab(QRect(0,0,window.width(),window.fit->mapTo(&window,QPoint(0,window.fit->height())).y()+8))
+                .save(folder+(dark ? "/zoom-header-dark.png" : "/zoom-header-light.png"));
+        }
+        window.theme->setChecked(previousTheme);
+        window.theme->clearFocus();
         auto timeline=window.line;
         auto originalSize=window.size();
         window.seek(1.5);
@@ -489,6 +639,12 @@ int testApp(Window& window, const QString& folder) {
                 std::abs(inspect(wholeMp3.path).duration-2.4)<0.06,"Full MP3 export with signed settings");
         window.zoomIn->click();
         window.load(movie);
+        require(window.speed->value()==1 && window.pitch->value()==0 && window.cents->value()==0 &&
+                !window.effects->isChecked(),"Changing recordings clears manually adjusted settings");
+        window.effects->setChecked(true);
+        window.speed->setValue(1.25);
+        window.pitch->setValue(3);
+        window.cents->setValue(-25);
         auto wholeMovie=window.prepareExport(Scope::EntireFile);
         saveClip(wholeMovie.clip,wholeMovie.path,{});
         auto exportedMovie=inspect(wholeMovie.path);
@@ -498,7 +654,8 @@ int testApp(Window& window, const QString& folder) {
         window.pitch->setValue(0);
         window.cents->setValue(0);
         window.effects->setChecked(false);
-        require(!window.zoomIn->isVisible() && !timeline->zoomed(),"Opening video clears audio zoom");
+        require(!window.zoomIn->isVisible() && !window.zoomLabel->isVisible() &&
+                !window.zoomDivider->isVisible() && !timeline->zoomed(),"Opening video clears audio zoom");
         require(waitUntil([&]{ return !window.line->image.isNull(); }),"Video preview");
         auto initial=window.line->image.cacheKey();
         window.seek(2.25);
@@ -518,6 +675,7 @@ int testApp(Window& window, const QString& folder) {
         require(waitUntil([&]{ return !window.playing; }) && window.position==0.3,"Silent playback stops at selection end");
         auto quiet=fixture("quiet.wav",{"-f","lavfi","-i","anullsrc=r=48000:cl=stereo:d=1"});
         window.load(quiet);
+        require(!window.drillButton->isEnabled(),"Drill disabled before making selection");
         require(window.output->count()>1 && window.output->currentIndex()==0,"Default and active WASAPI outputs listed");
         window.output->reload("missing-test-id","Test output");
         require(window.output->currentText().contains("unavailable"),"Missing output is identified");
@@ -561,6 +719,97 @@ int testApp(Window& window, const QString& folder) {
         window.pitch->setValue(-2);
         window.start(true);
         require(waitUntil([&]{ return !window.playing; }) && window.position==0.3,"Processed WASAPI playback stops at selection end");
+        for (int bpm : {30,120,137,240}) {
+            CountIn clicks{bpm};
+            std::vector<float> buffer(2*clicks.frame(4));
+            for (int i=0;i<clicks.frame(4);i+=512)
+                clicks.render(buffer.data()+2*i,i,std::min(512,clicks.frame(4)-i));
+            require(clicks.beatAt(0)<0 && clicks.beatAt(clicks.frame(4))==0 &&
+                    std::all_of(buffer.begin(),buffer.begin()+2*CountIn::leadIn,[](float x){return x==0;}),
+                    "Silent device lead-in before beat one");
+            // Simulate losing the first half second of output on a cold device.
+            int attacks=0, lastAttack=-CountIn::rate;
+            for (int i=CountIn::rate/2;i<clicks.frame(4);++i) {
+                if (std::abs(buffer[2*i])>0.1f && i-lastAttack>CountIn::rate/5) {
+                    require(attacks<4 && clicks.beatAt(i)==attacks+1,"Audible attack matches visual beat");
+                    lastAttack=i;
+                    ++attacks;
+                }
+            }
+            require(attacks==4,"Four distinct clicks survive 500 ms of startup loss");
+            if (bpm==120) {
+                QFile preview(folder+"/count-in.f32");
+                require(preview.open(QIODevice::WriteOnly|QIODevice::Truncate),"Create count-in preview");
+                preview.write(reinterpret_cast<const char*>(buffer.data()),buffer.size()*sizeof(float));
+            }
+            for (int beat=0;beat<4;++beat) {
+                int start=clicks.frame(beat);
+                require(start==36000+qRound(beat*60.*48000/bpm),"Count-in tick at expected frame");
+                float peak=0;
+                for (int i=start;i<clicks.frame(beat+1);++i) {
+                    float sample=buffer[2*i];
+                    peak=std::max(peak,std::abs(sample));
+                    if (std::abs(sample)>0.6f || sample!=buffer[2*i+1] || (i-start>=9600 && sample!=0))
+                        throw std::runtime_error("Unexpected count-in signal");
+                }
+                require(beat==0 ? peak>0.5f : (peak>0.4f && peak<0.5f),"Woodblock accent and level");
+            }
+        }
+        window.volume=0.f;
+        DrillSettings schedule{60,73,5,2,false,137};
+        int pass=0;
+        for (int expected : {60,60,65,65,70,70,73,73}) {
+            require(schedule.speedAt(pass)==expected,"Repeat each speed and clamp to target");
+            bool lastPass=pass==7;
+            require(schedule.advance(pass)!=lastPass,"Stop only after final set");
+        }
+        schedule.keepLooping=true;
+        require(schedule.advance(pass) && schedule.speedAt(pass)==73,"Continue at target speed");
+        window.theme->setChecked(true);
+        window.drillButton->click();
+        auto setup=static_cast<DrillDialog*>(window.findChildren<QDialog*>(Qt::FindDirectChildrenOnly).last());
+        setup->grab().save(folder+"/speed-drill.png");
+        setup->initial->setValue(1.2);
+        require(!setup->begin->isEnabled(),"Reject descending speed drill");
+        setup->initial->setValue(0.8);
+        setup->target->setValue(0.9);
+        setup->repeats->setValue(2);
+        setup->tempo->setValue(240);
+        setup->begin->click();
+        require(window.drillProgress->text()=="Get ready" && window.position==0.1,"Ready before first click");
+        for (int beat=1;beat<=4;++beat) {
+            require(waitUntil([&]{return window.shownPass==-beat;}) && window.position==0.1 &&
+                    window.drill.audiblePass==0,"Count-in holds the playhead and rep counter");
+            if (beat==2) window.drillBanner->grab().save(folder+"/count-in.png");
+        }
+        require(waitUntil([&]{return window.shownPass==0;}) &&
+                window.drillBanner->isVisible() && window.drillProgress->text()=="0.80×" &&
+                window.drillRep->text()=="Rep 1 of 2","Drill opens with current speed and first rep");
+        require(waitUntil([&]{return window.shownPass==1;}) && window.drilling &&
+                window.speed->value()==1.25 && window.pitch->value()==-2,"Drill keeps normal speed and pitch settings");
+        window.toggle();
+        require(!window.playing && window.drilling && window.drillState->text()=="Drill paused" &&
+                window.drillRep->text()=="Rep 2 of 2","Pause drill with current rep visible");
+        int pausedPass=window.drill.audiblePass.load();
+        window.toggle();
+        require(window.drill.audiblePass==pausedPass && window.playing,"Resume at current repeat");
+        require(waitUntil([&]{return window.shownPass==2;}) && window.drillProgress->text()=="0.85×" &&
+                window.drillRep->text()=="Rep 1 of 2" && window.drillSteps->value()==2,
+                "Raise playback speed after two completed repeats");
+        window.grab().save(folder+"/drill-playback.png");
+        require(waitUntil([&]{return !window.playing;}) && !window.drilling && window.speed->isEnabled() &&
+                window.drill.audiblePass==5 && window.position==0.3,"Complete audio drill at target");
+        window.load(silent);
+        window.setRange(0.1,0.2);
+        window.drill.settings={80,90,10,1,true,240};
+        window.configureDrill();
+        auto continuous=static_cast<DrillDialog*>(window.findChildren<QDialog*>(Qt::FindDirectChildrenOnly).last());
+        continuous->begin->click();
+        require(waitUntil([&]{return window.shownPass==1;}) && window.playing,"Silent video reaches target");
+        window.drillButton->click();
+        require(!window.drilling && !window.playing && window.loop->isEnabled(),"Stop drill restores controls");
+        window.setRange(0,0);
+        require(!window.drillButton->isEnabled() && !window.drillBanner->isVisible(),"Clear selection disables drill");
         return 0;
     } catch (std::exception& e) {
         result<<"FAIL "<<e.what()<<Qt::endl;

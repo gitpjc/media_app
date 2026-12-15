@@ -1,5 +1,59 @@
 [
   {
+    "version": "0.16.4",
+    "changedAt": "2026-12-15T13:25:00+11:00",
+    "summary": "Removed the border around the theme icons.",
+    "details": "The sun and moon buttons now use a subtle background highlight on hover and keyboard focus without an outline."
+  },
+  {
+    "version": "0.16.3",
+    "changedAt": "2026-12-15T13:21:00+11:00",
+    "summary": "Labelled the waveform zoom controls.",
+    "details": "Added a bold Zoom label before the minus button and a vertical divider between Fit and Open file in both themes."
+  },
+  {
+    "version": "0.16.2",
+    "changedAt": "2026-12-15T12:56:30+11:00",
+    "summary": "Opening a recording directly resets its settings.",
+    "details": "Reset speed, pitch, selection, loop, export effects and drill settings whenever you open a media file, including the recording you just opened through a configuration. Open the JSON file to restore saved settings."
+  },
+  {
+    "version": "0.16.1",
+    "changedAt": "2026-12-15T12:44:16+11:00",
+    "summary": "Configuration filenames now end in -CueSplice.json.",
+    "details": "Stored the recording extension in the JSON file. Moved Save configuration below Save selection and added a dialog confirming the saved path. Previous configuration names remain readable."
+  },
+  {
+    "version": "0.16.0",
+    "changedAt": "2026-12-15T12:24:55+11:00",
+    "summary": "Added optional per-recording JSON configurations.",
+    "details": "File → Save configuration writes a readable -CueSplice.json file beside the recording, retaining its media extension. Open or drop the configuration to restore playback, selection, loop and drill settings. Missing recordings and invalid settings show a warning without replacing the current session."
+  },
+  {
+    "version": "0.15.1",
+    "changedAt": "2026-12-15T11:16:42+11:00",
+    "summary": "Changed the drill count-in to four woodblock clicks.",
+    "details": "A 750 ms Get ready interval gives the audio device time to start before beat one. Replaced the electronic tick with a CC0 metronome sample by Druminfected. The first click is slightly louder."
+  },
+  {
+    "version": "0.15.0",
+    "changedAt": "2026-12-15T11:10:00+11:00",
+    "summary": "Added a four-beat metronome count-in before each speed drill.",
+    "details": "Set the count-in tempo from 30 to 240 BPM. Four audible ticks and a visual beat counter lead into the first rep. The count-in uses your selected output and volume and stays out of exports."
+  },
+  {
+    "version": "0.14.1",
+    "changedAt": "2026-12-15T10:59:02+11:00",
+    "summary": "Made live drill progress more visible and improved dropdown contrast.",
+    "details": "Drill is enabled only for a valid selection. A banner above playback shows the current speed, rep at that speed, target and progress through the speed steps. Dropdown menus use themed backgrounds and contrasting selected text."
+  },
+  {
+    "version": "0.14.0",
+    "changedAt": "2026-12-15T10:45:04+11:00",
+    "summary": "Added configurable speed drills for practising a selection.",
+    "details": "Choose independent starting and target speeds, a speed increment, repeats per speed and whether to stop or keep looping at the target. Follow the current speed and repeat during playback. Drill settings are remembered separately from normal playback and export speed."
+  },
+  {
     "version": "0.13.4",
     "changedAt": "2026-12-14T23:16:44+11:00",
     "summary": "Made rounded control outlines thicker and more even.",

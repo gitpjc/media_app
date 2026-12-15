@@ -1,6 +1,8 @@
 #include "timeline.h"
 #include <QtWidgets>
 #include "history.h"
+#include "drill.h"
+#include "configuration.h"
 #include <SoundTouch.h>
 extern "C" {
 #include <libavutil/avutil.h>
@@ -77,12 +79,20 @@ public:
     QLabel *name = new QLabel("CueSlice"), *clock = new QLabel, *length = new QLabel;
     QLabel *status = new QLabel("Open a file to begin"), *duration = new QLabel;
     QPushButton *playButton, *loop, *save, *saveFile, *once, *cancel;
-    QAction *fileExport, *selectionExport;
+    QPushButton* drillButton;
+    QFrame* drillBanner=new QFrame;
+    QLabel *drillProgress=new QLabel, *drillRep=new QLabel, *drillTarget=new QLabel;
+    QLabel *drillState=new QLabel, *speedLabel=new QLabel;
+    QProgressBar* drillSteps=new QProgressBar;
+    DrillSession drill;
+    bool drilling=false;
+    int shownPass=-1;
+    QAction *fileExport, *selectionExport, *saveConfig;
     enum class Scope { EntireFile, Selection };
     QDoubleSpinBox *speed, *pitch, *cents;
     QTimeEdit *in, *out;
     QCheckBox* effects;
-    QToolButton* theme = new Rounded<QToolButton>;
+    QToolButton* theme = new QToolButton;
     OutputPicker* output = new OutputPicker;
     QDialog* shortcutDialog = nullptr;
     QAction* rememberSize;
@@ -92,6 +102,8 @@ public:
     QSettings* windowSettings = nullptr;
     QTimer refresh, adjust, detailDelay;
     QPushButton *zoomIn, *zoomOut, *fit;
+    QLabel* zoomLabel=new QLabel("<b>Zoom</b>");
+    QFrame* zoomDivider=new QFrame;
     QLabel* zoomLevel = new QLabel;
     bool testMode;
     std::atomic<double> position{0};
@@ -113,10 +125,13 @@ public:
         recentMenu = file->addMenu("&Recent Files");
         recentMenu->setToolTipsVisible(true);
         connect(recentMenu,&QMenu::aboutToShow,this,&Window::populateRecentFiles);
+        file->addSeparator();
         fileExport=file->addAction("Save entire &file…",QKeySequence::Save,this,
                                    [this]{ exportAudioVideo(Scope::EntireFile); });
         selectionExport=file->addAction("&Save selection…",QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S),this,
                                         [this]{ exportAudioVideo(Scope::Selection); });
+        saveConfig=file->addAction("Save &configuration",this,&Window::saveConfiguration);
+        saveConfig->setEnabled(false);
         file->addSeparator();
         file->addAction("E&xit", this, &QWidget::close);
         auto view = menuBar()->addMenu("&View");
@@ -159,12 +174,16 @@ public:
         name->setTextFormat(Qt::PlainText);
         name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         header->addWidget(name,1);
+        header->addWidget(zoomLabel);
         zoomOut=button(header,"−",[this]{ line->zoom(0.5,line->cursor); });
         zoomLevel->setAlignment(Qt::AlignCenter);
         zoomLevel->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);
         header->addWidget(zoomLevel);
         zoomIn=button(header,"+",[this]{ line->zoom(2,line->cursor); });
         fit=button(header,"Fit",[this]{ line->setView(0,media.duration); });
+        zoomDivider->setObjectName("zoomDivider");
+        zoomDivider->setFixedSize(1,26);
+        header->addWidget(zoomDivider,0,Qt::AlignVCenter);
         zoomOut->setAccessibleName("Zoom out");
         zoomIn->setAccessibleName("Zoom in");
         zoomOut->setToolTip("Zoom out");
@@ -179,6 +198,22 @@ public:
         save = button(header,"Save selection…",[this]{ selectionExport->trigger(); });
         save->setObjectName("primary");
         layout->addWidget(line,1);
+        drillBanner->setObjectName("drillBanner");
+        auto progress=new QHBoxLayout(drillBanner);
+        progress->setContentsMargins(16,8,16,8);
+        progress->setSpacing(16);
+        drillProgress->setObjectName("liveSpeed");
+        drillRep->setObjectName("liveRep");
+        drillSteps->setTextVisible(false);
+        drillSteps->setAccessibleName("Speed steps reached");
+        drillSteps->setFixedHeight(8);
+        progress->addWidget(drillState);
+        progress->addWidget(drillProgress);
+        progress->addWidget(drillRep);
+        progress->addWidget(drillSteps,1);
+        progress->addWidget(drillTarget);
+        layout->addWidget(drillBanner);
+        drillBanner->hide();
         auto transport = row();
         button(transport,"|◀  Start",[this]{ seek(0); });
         playButton = button(transport,"▶  Play",[this]{ toggle(); });
@@ -190,9 +225,13 @@ public:
         transport->addWidget(clock);
         transport->addWidget(duration);
         transport->addStretch();
-        once = button(transport,"Play selection",[this]{ start(true); });
+        once = button(transport,"Play selection",[this]{ stopDrill(); start(true); });
         loop = button(transport,"↻  Loop",[this]{ if (playing) start(loop->isChecked()); });
         loop->setCheckable(true);
+        drillButton=button(transport,"Drill…",[this]{
+            if (drilling) stopDrill();
+            else configureDrill();
+        });
         auto range = row();
         range->addWidget(new QLabel("<b>Selection</b>"));
         auto field = [&](QString title, bool first) {
@@ -218,7 +257,9 @@ public:
         range->addWidget(length);
         auto tuningRow = row();
         auto control = [&](QString title,double low,double high,double value,double step,QString suffix = {}) {
-            tuningRow->addWidget(new QLabel(title=="Speed" ? "<b>Speed</b>" : title));
+            auto label=title=="Speed" ? speedLabel : new QLabel;
+            label->setText(title=="Speed" ? "<b>Speed</b>" : title);
+            tuningRow->addWidget(label);
             auto box = new QDoubleSpinBox;
             box->setButtonSymbols(QAbstractSpinBox::PlusMinus);
             box->setDecimals(step<1 ? 2 : 0);
@@ -484,15 +525,28 @@ public:
         setStyleSheet(QString(R"(
             QWidget { color:%1; background:%2; font: 10pt "Segoe UI"; }
             QMenuBar { padding:2px 12px; }
-            QPushButton,QComboBox,QCheckBox,QToolButton,QLabel#shortcutKey {
+            QPushButton,QComboBox,QCheckBox,QLabel#shortcutKey {
                 selection-background-color:%5; alternate-background-color:%4;
             }
-            QMenuBar QToolButton { border:1px solid transparent; border-radius:9px; background:transparent; }
+            QMenuBar QToolButton { border:none; border-radius:9px; background:transparent; }
             QMenuBar QToolButton:hover, QMenuBar QToolButton:focus { background:%3; }
             QMenu::item { padding:7px 22px; }
             QPushButton,QComboBox { background:%3; border:1px solid transparent;
                 border-radius:9px; padding:7px 11px; min-height:20px; }
-            QComboBox { padding-right:20px; }
+            QComboBox { padding-right:20px; combobox-popup:0; }
+            QComboBox QAbstractItemView {
+                background:%3; color:%1; border:1px solid %4; padding:0; margin:0;
+                selection-background-color:%5; selection-color:%2; outline:none;
+            }
+            QComboBox QAbstractItemView::item { padding:5px 8px; }
+            QComboBox QAbstractItemView::item:selected { background:%5; color:%2; }
+            QFrame#zoomDivider { background:%6; border:none; }
+            QFrame#drillBanner { background:%3; border-radius:9px; }
+            QFrame#drillBanner QLabel { background:transparent; font:600 11pt "Segoe UI"; }
+            QFrame#drillBanner QLabel#liveSpeed { color:%5; font:bold 21pt "Consolas"; }
+            QFrame#drillBanner QLabel#liveRep { font:bold 16pt "Segoe UI"; }
+            QFrame#drillBanner QProgressBar { background:%4; border:none; border-radius:4px; }
+            QFrame#drillBanner QProgressBar::chunk { background:%5; border-radius:4px; }
             QAbstractSpinBox { background:%3; min-height:34px; }
             QCheckBox#exportEffects {
                 background:%3; border:1px solid transparent; border-radius:9px;
@@ -570,6 +624,8 @@ public:
         line->detail.clear();
         for (auto b : {zoomIn,zoomOut,fit}) b->setVisible(audio);
         zoomLevel->setVisible(audio);
+        zoomLabel->setVisible(audio);
+        zoomDivider->setVisible(audio);
         if (!audio) return;
         zoomIn->setEnabled(line->visible>line->minimumSpan());
         zoomOut->setEnabled(line->zoomed());
@@ -599,7 +655,59 @@ public:
             }
         });
     }
+    void configureDrill() {
+        if (!once->isEnabled() || drilling) return;
+        auto dialog=new DrillDialog(this,drill.settings);
+        connect(dialog,&QDialog::accepted,this,[this,dialog]{
+            drill.settings=dialog->settings();
+            if (!dialog->startRequested || !once->isEnabled()) return;
+            pause();
+            drill.audiblePass=0;
+            drill.countFrame=0;
+            shownPass=-5;
+            setDrilling(true);
+            start(true);
+        });
+        dialog->open();
+    }
+    void setDrilling(bool active) {
+        drilling=active;
+        drillButton->setText(active ? "Stop drill" : "Drill…");
+        drillButton->setToolTip(active ? "End this practice session" : "Practise a selection at increasing speeds");
+        loop->setEnabled(!active && once->isEnabled());
+        speed->setEnabled(!active);
+        findChild<QPushButton*>("resetSpeed")->setEnabled(!active);
+        findChild<QPushButton*>("resetAll")->setEnabled(!active);
+        speedLabel->setText(active ? "<b>Normal speed</b>" : "<b>Speed</b>");
+        drillBanner->setVisible(active);
+    }
+    void stopDrill() {
+        if (!drilling) return;
+        pause();
+        setDrilling(false);
+        status->setText("Drill stopped");
+    }
     void repaintTime() {
+        int pass=drill.audiblePass.load();
+        int beat=CountIn{drill.settings.bpm}.beatAt(drill.countFrame.load());
+        if (drilling && beat && shownPass!=(beat<0 ? -6 : -beat)) {
+            shownPass=beat<0 ? -6 : -beat;
+            drillState->setText("Count-in");
+            drillProgress->setText(beat<0 ? "Get ready" : QString("Beat %1 of 4").arg(beat));
+            drillRep->setText(QString("%1 BPM").arg(drill.settings.bpm));
+            drillTarget->setText("Start  "+speedText(drill.settings.initial));
+            drillSteps->setRange(0,4);
+            drillSteps->setValue(std::max(0,beat));
+        } else if (drilling && !beat && shownPass!=pass) {
+            shownPass=pass;
+            drillState->setText("Drill speed");
+            const auto& s=drill.settings;
+            drillProgress->setText(speedText(s.speedAt(pass)));
+            drillRep->setText(QString("Rep %1 of %2").arg(pass%s.repeats+1).arg(s.repeats));
+            drillTarget->setText("Target  "+speedText(s.target));
+            drillSteps->setRange(0,1+s.targetPass()/s.repeats);
+            drillSteps->setValue(1+pass/s.repeats);
+        }
         double t = position.load();
         if (!clock->text().isEmpty() && t==line->cursor) return;
         clock->setText(stamp(t));
@@ -612,6 +720,7 @@ public:
         line->update();
     }
     void setRange(double a,double b) {
+        stopDrill();
         if (playing && selectionOnly) pause();
         a = qBound(0.,a,media.duration);
         b = qBound(a,b,media.duration);
@@ -631,6 +740,8 @@ public:
         if (!valid) loop->setChecked(false);
         loop->setEnabled(valid);
         once->setEnabled(valid);
+        drillButton->setEnabled(valid);
+        drillButton->setToolTip(valid ? "Practise a selection at increasing speeds" : "Select a range to start a drill");
         updateSaveControls();
         length->setText("Duration   "+stamp(b-a));
         line->update();
@@ -646,15 +757,17 @@ public:
         player.request_stop();
         if (player.joinable()) player.join();
         playing=false;
+        if (drilling) drillState->setText("Drill paused");
         playButton->setText("▶  Play");
     }
     void seek(double t) {
+        if (drilling && (t<line->start || t>=line->end)) stopDrill();
         bool resume = playing && t<media.duration;
         pause();
         position=t;
         line->reveal(t);
         if (t<line->start || t>=line->end) loop->setChecked(false);
-        if (resume) start(loop->isChecked(),true);
+        if (resume) start(drilling || loop->isChecked(),true);
         repaintTime();
     }
     void updateTuning() {
@@ -666,7 +779,7 @@ public:
     }
     void toggle() {
         if (playing) pause();
-        else start(loop->isChecked(),true);
+        else start(drilling || loop->isChecked(),true);
     }
     void start(bool range, bool resume=false) {
         if (!media.duration) return;
@@ -675,19 +788,29 @@ public:
         updateTuning();
         if (!range) { c.start=0; c.end=media.duration; c.loop=false; }
         double t = position.load();
+        if (drilling) c.loop=true;
         if (resume && !c.loop && t>=c.start && t<c.end) c.start=t;
-        position=c.start;
-        line->reveal(c.start);
+        position=drilling && resume && t>=c.start && t<c.end-0.001 ? t : c.start;
+        line->reveal(position.load());
         playing=true;
+        if (drilling) {
+            drillState->setText(drill.countFrame>=0 ? "Count-in" : "Drill speed");
+            repaintTime();
+        }
         selectionOnly=range;
         playButton->setText("Ⅱ  Pause");
-        player=std::jthread([this,c,id=run,deviceId=output->currentData().toString()](std::stop_token token){
+        player=std::jthread([this,c,id=run,deviceId=output->currentData().toString(),
+                             session=drilling ? &drill : nullptr](std::stop_token token){
             QString error;
-            try { play(c,token,position,volume,deviceId,tuning); }
+            try { play(c,token,position,volume,deviceId,tuning,session); }
             catch (std::exception& e) { error=e.what(); }
             QMetaObject::invokeMethod(this,[this,id,error]{
                 if (id!=run) return;
                 pause();
+                if (drilling) {
+                    setDrilling(false);
+                    status->setText("Drill complete at "+speedText(drill.settings.target));
+                }
                 if (!error.isEmpty()) status->setText(error);
             });
         });
@@ -735,18 +858,50 @@ public:
         recentMenu->addAction(clearAction);
     }
     void browse() {
-        auto path = QFileDialog::getOpenFileName(this,"Open recording",{},"Media (*.mp3 *.wav *.wave *.mp4)");
+        auto path = QFileDialog::getOpenFileName(this,"Open recording or configuration",{},
+            "Media and configurations (*.mp3 *.wav *.wave *.mp4 *-CueSplice.json);;"
+            "CueSlice configurations (*-CueSplice.json *-CueSplice.json.mp3 *-CueSplice.json.wav *-CueSplice.json.wave *-CueSplice.json.mp4)");
         if (!path.isEmpty()) load(path);
+    }
+    void saveConfiguration() {
+        if (media.path.isEmpty()) return;
+        const QString path=config::pathFor(media.path);
+        if (QFileInfo::exists(path) && QMessageBox::question(this,"Replace configuration?",
+                "Replace the existing configuration with settings for "+QFileInfo(media.path).fileName()+"?\n\n"+
+                QDir::toNativeSeparators(path),
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        try {
+            config::write(media.path,{speed->value(),line->start,line->end,qRound(pitch->value()),
+                                qRound(cents->value()),loop->isChecked(),effects->isChecked(),drill.settings});
+            rememberFile(path);
+            status->setText("Saved "+QFileInfo(path).fileName());
+            status->setToolTip(QDir::toNativeSeparators(path));
+            QMessageBox::information(this,"Configuration saved",
+                "Configuration saved for "+QFileInfo(media.path).fileName()+"\n\n"+QDir::toNativeSeparators(path));
+        } catch (const std::exception& e) {
+            if (testMode) throw;
+            QMessageBox::warning(this,"Cannot save configuration",QString::fromUtf8(e.what()));
+        }
     }
     void load(QString path) {
         Media next;
-        try { next=inspect(path); }
+        config::Settings settings;
+        const bool isConfig=config::isConfiguration(path);
+        try {
+            if (isConfig) {
+                auto root=config::read(path);
+                next=inspect(config::mediaFor(path,root));
+                settings=config::settings(root,next.duration);
+            } else next=inspect(path);
+        }
         catch (std::exception& e) {
             if (testMode) throw;
-            QMessageBox::warning(this,"Cannot open file",e.what());
+            QMessageBox::warning(this,isConfig ? "Cannot open configuration" : "Cannot open file",
+                                 QString::fromUtf8(e.what()));
             return;
         }
         rememberFile(path);
+        saveConfig->setEnabled(true);
         pause();
         ++generation;
         scan.request_stop();
@@ -762,12 +917,27 @@ public:
         line->setView(0,media.duration);
         line->image={};
         line->peaks.clear();
-        setRange(0,0);
-        name->setText(QFileInfo(path).fileName());
-        name->setToolTip(path);
+        setRange(settings.start,settings.end);
+        selectionOnly=false;
+        speed->setValue(settings.speed);
+        pitch->setValue(settings.semitones);
+        cents->setValue(settings.cents);
+        updateTuning();
+        effects->setChecked(settings.applyOnSave);
+        loop->setChecked(settings.loop);
+        drill.settings=settings.drill;
+        name->setText(QFileInfo(media.path).fileName());
+        name->setToolTip(media.path);
         duration->setText("/  "+stamp(media.duration));
         status->setText(media.video ? "Drag to select   ·   Click to seek   ·   Space to play or pause"
                                     : "Drag to select   ·   Click to seek   ·   Scroll to zoom");
+        status->setToolTip({});
+        if (isConfig) {
+            position=settings.start;
+            repaintTime();
+            status->setText("Loaded "+QFileInfo(path).fileName());
+            status->setToolTip(QDir::toNativeSeparators(path));
+        }
         auto report = [this,id=generation](QString error){
             QMetaObject::invokeMethod(this,[this,id,error]{ if (generation==id) status->setText(error); });
         };
@@ -832,6 +1002,10 @@ public:
         QString path=QFileDialog::getSaveFileName(this,title+"  ·  "+stamp((c.end-c.start)/c.speed),
             suggested,filters.join(";;"));
         if (path.isEmpty()) return;
+        if (config::isConfiguration(path)) {
+            QMessageBox::warning(this,"Reserved filename","Choose a different filename. The -CueSplice.json suffix is reserved for configuration files.");
+            return;
+        }
         exporting=true;
         updateSaveControls();
         cancel->show();
@@ -871,10 +1045,12 @@ int main(int argc,char** argv) {
     auto args=app.arguments();
     bool testing=args.size()==2 && args[1]=="--test";
     bool inspectBorders=args.size()==2 && args[1]=="--check-borders";
-    Window window(testing || inspectBorders);
+    bool inspectDrill=args.size()==2 && args[1]=="--check-drill";
+    Window window(testing || inspectBorders || inspectDrill);
     if (testing) return testApp(window,app.applicationDirPath()+"/../build/native/fixtures");
     window.show();
     if (inspectBorders) return checkLiveBorders(window);
+    if (inspectDrill) return checkLiveDrill(window);
     if (args.size()==2) window.load(args[1]);
     return app.exec();
 }

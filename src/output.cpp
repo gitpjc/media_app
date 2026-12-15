@@ -6,16 +6,40 @@
 #include <initguid.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
 #include <deque>
 #include <thread>
 #include <QCoreApplication>
+#include <QFile>
+#include <QtEndian>
 #include <QProcess>
 #include <QTemporaryFile>
 #include <QFileInfo>
 
 using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
+
+void CountIn::render(float* stereo,int start,int frames) const {
+    // Druminfected's CC0 woodblock click, 48 kHz mono, signed 16-bit PCM.
+    static const auto tick=[] {
+        QFile file(":/assets/metronome.pcm");
+        if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot load metronome sound.");
+        auto bytes=file.readAll();
+        std::vector<float> samples(bytes.size()/2);
+        for (size_t i=0;i<samples.size();++i)
+            samples[i]=qFromLittleEndian<qint16>(bytes.constData()+2*i)/32768.f;
+        return samples;
+    }();
+    std::fill_n(stereo,2*frames,0.f);
+    for (int beat=0;beat<4;++beat) {
+        int onset=frame(beat);
+        int end=std::min(frames,onset+int(tick.size())-start);
+        for (int i=std::max(0,onset-start);i<end;++i)
+            stereo[2*i]=stereo[2*i+1]=(beat==0 ? 1.f : 0.82f)*tick[start+i-onset];
+    }
+}
 
 namespace {
 void verify(HRESULT result) {
@@ -35,7 +59,7 @@ struct Output {
     HANDLE event = nullptr;
     int64_t written = 0;
     bool started = false;
-    static constexpr int rate = 48000;
+    static constexpr int rate = CountIn::rate;
     explicit Output(const QString& id) {
         ComPtr<IMMDeviceEnumerator> devices;
         ComPtr<IMMDevice> device;
@@ -78,6 +102,26 @@ struct Output {
         // Prime the endpoint before starting, including for small DSP blocks.
         if (!started && written>=std::min<UINT32>(capacity,rate/50)) start();
     }
+    void countIn(DrillSession& drill,std::stop_token stop,const std::atomic<float>& volume,bool drain) {
+        CountIn clicks{drill.settings.bpm};
+        const int offset=drill.countFrame.load();
+        std::array<float,1024> buffer;
+        while (!stop.stop_requested()) {
+            int pending=int(queued());
+            int current=offset+int(written);
+            int heard=current-pending;
+            drill.countFrame=heard>=clicks.frame(4) ? -1 : heard;
+            if (current>=clicks.frame(4) && (!drain || !pending)) return;
+            int n=std::min({int(capacity)-pending,clicks.frame(4)-current,512});
+            if (n>0) {
+                clicks.render(buffer.data(),current,n);
+                write(buffer.data(),n,volume.load());
+            } else {
+                if (!started) start();
+                WaitForSingleObject(event,25);
+            }
+        }
+    }
 };
 }
 
@@ -108,42 +152,66 @@ std::vector<AudioDevice> audioDevices() {
 
 void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
           const std::atomic<float>& volume, const QString& deviceId,
-          const std::atomic<Tuning>& tuning) {
+          const std::atomic<Tuning>& tuning, DrillSession* drill) {
+    int pass=drill ? drill->audiblePass.load() : 0;
+    auto nextPass=[&]{ return drill ? drill->settings.advance(pass) : c.loop; };
+    double from=drill ? time.load() : c.start;
+    int countStart=drill ? drill->countFrame.load() : -1;
     if (!c.media.audio) {
+        if (countStart>=0) Output(deviceId).countIn(*drill,stop,volume,true);
         do {
+            if (drill) drill->audiblePass=pass;
+            double speed=drill ? drill->settings.speedAt(pass)/100. : c.speed;
             auto begin = std::chrono::steady_clock::now();
             while (!stop.stop_requested()) {
                 double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-                time = std::min(c.end, c.start + elapsed * c.speed);
+                time = std::min(c.end, from + elapsed * speed);
                 if (time >= c.end) break;
                 std::this_thread::sleep_for(5ms);
             }
-        } while (c.loop && !stop.stop_requested());
+            from=c.start;
+        } while (!stop.stop_requested() && nextPass());
         return;
     }
     Output device(deviceId);
+    if (countStart>=0) device.countIn(*drill,stop,volume,false);
+    if (stop.stop_requested()) return;
+    const auto mediaStart=device.written;
     // A new setting can be queued while Windows is still playing the previous one.
-    struct Segment { int64_t frame; double start, speed; };
+    struct Segment { int64_t frame; double start, speed; int pass; };
     std::deque<Segment> clock;
     auto update = [&] {
         UINT32 pending = device.queued();
         auto played = device.written - pending;
+        // The final click interval and first rep share the same audio queue.
+        if (drill && played<mediaStart) {
+            drill->countFrame=countStart+int(played);
+            return device.capacity-pending;
+        }
+        if (drill && drill->countFrame>=0) drill->countFrame=-1;
         while (clock.size()>1 && clock[1].frame<=played) clock.pop_front();
         const auto& s=clock.front();
+        if (drill) drill->audiblePass=s.pass;
         time = std::min(c.end, s.start + (played-s.frame)*s.speed/device.rate);
         return device.capacity - pending;
     };
     std::vector<float> cache, transition;
-    Tuning active=tuning.load();
+    auto settingsForPass=[&] {
+        auto settings=tuning.load();
+        if (drill) settings.percent=drill->settings.speedAt(pass);
+        return settings;
+    };
+    Tuning active=settingsForPass();
     Clip part=c;
+    part.start=from;
     while (!stop.stop_requested()) {
-        Tuning requested=tuning.load();
+        Tuning requested=settingsForPass();
         if (requested!=active) cache.clear();
         active=requested;
         part.speed=active.percent/100.;
         part.semitones=active.cents/100.;
         int64_t first=device.written;
-        clock.push_back({first,part.start,part.speed});
+        clock.push_back({first,part.start,part.speed,pass});
         std::stop_source decode;
         std::stop_callback cancel(stop,[&]{ decode.request_stop(); });
         bool cacheLoop=c.loop && part.start==c.start && (c.end-c.start)/part.speed<=4;
@@ -157,7 +225,7 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
                     WaitForSingleObject(device.event,25);
                     continue;
                 }
-                if (transition.empty() && count>=fade && tuning.load()!=active && device.written>first) {
+                if (transition.empty() && count>=fade && settingsForPass()!=active && device.written>first) {
                     transition.assign(data,data+2*fade);
                     decode.request_stop();
                     return;
@@ -190,7 +258,7 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
             part.start+=(device.written-first)*part.speed/device.rate;
             if (part.start<c.end-0.001) continue;
         }
-        if (!c.loop) break;
+        if (!nextPass()) break;
         transition.clear();
         part.start=c.start;
     }

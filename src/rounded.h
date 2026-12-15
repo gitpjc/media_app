@@ -27,9 +27,6 @@ protected:
         bool interactive=!std::is_same_v<Base,QLabel>;
         bool hot=interactive && this->isEnabled() && (this->underMouse() || this->hasFocus());
         auto id=this->objectName();
-        if constexpr (std::is_same_v<Base,QToolButton>) {
-            if (!hot) return;
-        }
         if constexpr (std::is_same_v<Base,QPushButton>) {
             if (this->isEnabled() && (id=="primary" || this->isChecked())) return;
         }

@@ -1,4 +1,24 @@
-# CueSlice 0.13.4
+# CueSlice 0.16.4
+
+## Save and reopen a configuration
+
+Choose **File → Save configuration** below **Save selection** to write a readable JSON file beside the recording. For example, `lesson.mp3` gets `lesson-CueSplice.json` with `"mediaExtension": "mp3"` inside. The app asks before replacing an existing configuration and confirms the saved path after a successful write. The recording stays unchanged.
+
+Use **File → Open**, **Recent Files** or drag the configuration onto CueSlice to load the recording and restore Speed, Semitones, Cents, Apply speed and pitch on save, selection times in seconds, Loop and all drill settings. Playback stays paused at the selection start. Opening a recording directly always starts paused at zero with speed 1.00×, zero semitones and cents, no selection, Loop off, save effects off and default drill settings. This also applies when reopening the same recording.
+
+Keep both files together. CueSlice combines the configuration's base name with the stored media extension. Recordings with the same base name in one folder, such as `lesson.mp3` and `lesson.wav`, share one configuration filename. Give them distinct names if both need settings. Older files such as `lesson-CueSplice.json.mp3` can still be opened. Saving again writes the new JSON filename.
+
+## Speed drills
+
+**Start drill** gives the audio device 750 ms to start while showing **Get ready**, then plays four woodblock clicks. Set **4-beat count-in** to the tempo you want to hear at your starting speed (30–240 BPM, default 120). The first click is accented. Playback begins on the next beat. This tempo is independent of the speed multiplier. The count-in uses the selected audio output and volume and is excluded from exports.
+
+The embedded click uses [Metronome.wav by Druminfected](https://freesound.org/people/Druminfected/sounds/250552/) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The published high-quality preview was converted to 48 kHz mono, trimmed to 200 ms, faded and level adjusted.
+
+Select a passage, click **Drill…** beside Loop and set the starting speed, target, increment and repeats per speed. **Start drill** repeats the selection automatically. By default you play three passes at 0.60×, three at 0.65× and so on through 1.00×. The final step stops exactly at the target. Choose whether to stop after the final set or keep looping there.
+
+The banner above the playback controls shows the current drill speed, rep at that speed, progress through the speed steps and target. Space pauses and resumes. **Stop drill**, changing the selection or seeking outside it ends practice. **Save settings** keeps the drill values for the current session with this recording without starting playback. Drill speeds are separate from the normal Speed and export settings. Semitones and Cents still apply. Use **File → Save configuration** to keep drill settings for later.
+
+## General controls
 
 Use **Save entire file** (Ctrl+S) for the full recording, even when part of it is selected. **Save selection** (Ctrl+Shift+S) exports only the marked range. Both open a Save As dialog and protect the original.
 

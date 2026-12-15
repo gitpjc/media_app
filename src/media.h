@@ -35,7 +35,43 @@ struct Tuning {
     int percent, cents;
     bool operator==(const Tuning&) const = default;
 };
+// Speeds are integer percentages so repeated steps cannot accumulate rounding error.
+struct DrillSettings {
+    int initial=60, target=100, step=5, repeats=3;
+    bool keepLooping=false;
+    int bpm=120;
+    int targetPass() const { return ((target-initial+step-1)/step)*repeats; }
+    int speedAt(int pass) const {
+        return pass>=targetPass() ? target : initial+(pass/repeats)*step;
+    }
+    bool advance(int& pass) const {
+        if (pass+1<targetPass()+repeats) ++pass;
+        else if (keepLooping) pass=targetPass();
+        else return false;
+        return true;
+    }
+};
+struct DrillSession {
+    DrillSettings settings;
+    std::atomic<int> audiblePass{0};
+    // Index of the next count-in frame heard, or -1 once playback has begun.
+    std::atomic<int> countFrame{-1};
+};
+struct CountIn {
+    static constexpr int rate=48000;
+    // Give the output device time to start before the first transient.
+    static constexpr int leadIn=rate*3/4;
+    int bpm;
+    int frame(int beat) const { return leadIn+(beat*60*rate+bpm/2)/bpm; }
+    int beatAt(int n) const {
+        if (n<0 || n>=frame(4)) return 0;
+        if (n<leadIn) return -1;
+        for (int beat=1;beat<=4;++beat) if (n<frame(beat)) return beat;
+        return 0;
+    }
+    void render(float* stereo,int start,int frames) const;
+};
 void play(const Clip&, std::stop_token, std::atomic<double>& time,
           const std::atomic<float>& volume, const QString& deviceId,
-          const std::atomic<Tuning>& tuning);
+          const std::atomic<Tuning>& tuning, DrillSession* drill=nullptr);
 void saveClip(const Clip&, const QString& path, std::stop_token);
