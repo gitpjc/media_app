@@ -527,6 +527,10 @@ int testApp(Window& window, const QString& folder) {
         using Scope=Window::Scope;
         require(!window.saveFile->isEnabled() && !window.fileExport->isEnabled(),"Full export requires a file");
         window.load(wave);
+        require(!window.copyRange->isEnabled() && rangeText(19.827,22.407)=="19.827 => 22.407" &&
+                rangeText(33.503,34.068)=="33.503 => 34.068" && rangeText(41.659,42.750)=="41.659 => 42.750" &&
+                rangeText(0,65.572)=="0.000 => 1:05.572" && rangeText(3599.9996,3661.099)=="1:00:00.000 => 1:01:01.099",
+                "Copy range uses compact times with milliseconds and handles hour boundaries");
         require(window.saveFile->isEnabled() && window.fileExport->isEnabled() && !window.save->isEnabled(),
                 "Full export available without selection");
         window.in->setCurrentSection(QDateTimeEdit::SecondSection);
@@ -542,6 +546,10 @@ int testApp(Window& window, const QString& folder) {
                 && window.length->text().endsWith("00:00:00.999"),"Millisecond edit updates marker and duration");
         window.out->stepUp();
         require(window.line->end==3 && window.line->start==1.001,"End increment preserves start");
+        window.setRange(1,2);
+        require(window.copyRange->isEnabled(),"Valid range enables copy");
+        window.setRange(0,0);
+        require(!window.copyRange->isEnabled(),"Clearing a range disables copy");
         window.setRange(1,2);
         require(window.save->isEnabled() && window.loop->isEnabled(),"Enable selection controls");
         auto c=window.clip(false);

@@ -1,4 +1,6 @@
-# CueSlice 0.26.0
+# CueSlice 0.26.1
+
+Use **Copy range** beside **Clear Selection** to copy the shared timeline selection as text, for example `19.827 => 22.407` or `1:45.572 => 1:48.137`. Times use the original recording timeline, including during slowed playback.
 
 ## Portable sessions
 

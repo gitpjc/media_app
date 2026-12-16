@@ -1,9 +1,15 @@
 [
   {
+    "version": "0.26.1",
+    "changedAt": "2026-12-16T22:40:00+11:00",
+    "summary": "Copy selection times to the clipboard.",
+    "details": "Copy range beside Clear Selection copies both times with millisecond precision. The button is available whenever a timeline range is selected. Phase 3 notes include listening results for three vocal cleanup experiments."
+  },
+  {
     "version": "0.26.0",
     "changedAt": "2026-12-16T21:36:00+11:00",
     "summary": "Smaller session folders with descriptive stem names.",
-    "details": "New folders end in (CueSlice Session). Generated stems are saved as FLAC within source limits. Original and imported files retain their audio formats. Stem names use CueSlice or Imported and the instrument, with checksums kept in JSON."
+    "details": "New folders end in (CueSlice Session). Generated stems are saved as FLAC within source limits. Original and imported files retain their audio formats. Stem names use CueSlice or Imported and the instrument, with checksums kept in JSON. Phase 3 documents the verified rollback copy, cache comparison and separate vocal cleanup experiment. The production separator is unchanged."
   },
   {
     "version": "0.25.0",

@@ -15,6 +15,16 @@ inline QString stamp(double seconds) {
         .arg(ms % 1000, 3, 10, QChar('0'));
 }
 
+inline QString rangeText(double start,double end) {
+    auto compact=[](double seconds) {
+        auto text=stamp(seconds);
+        while (text.startsWith("00:")) text.remove(0,3);
+        if (text.startsWith('0') && text[1]!='.') text.remove(0,1);
+        return text;
+    };
+    return compact(start)+" => "+compact(end);
+}
+
 class Timeline : public QWidget {
 public:
     double duration = 0, start = 0, end = 0, cursor = 0;

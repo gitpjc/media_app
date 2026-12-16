@@ -93,7 +93,7 @@ public:
     QLabel *name = new QLabel("CueSlice"), *clock = new QLabel, *length = new QLabel;
     QLabel *status = new QLabel("Open a file to begin"), *duration = new QLabel;
     QPushButton *playButton, *loop, *save, *saveFile, *once, *cancel;
-    QPushButton* drillButton;
+    QPushButton *drillButton, *copyRange;
     QFrame* drillBanner=new QFrame;
     QLabel *drillProgress=new QLabel, *drillRep=new QLabel, *drillTarget=new QLabel;
     QLabel *drillState=new QLabel, *speedLabel=new QLabel;
@@ -321,6 +321,13 @@ public:
         in = field("Set start  [S]",true);
         out = field("Set end  [E]",false);
         button(range,"Clear Selection",[this]{ setRange(0,0); });
+        copyRange=button(range,"Copy range",[this]{
+            const auto text=rangeText(line->start,line->end);
+            QApplication::clipboard()->setText(text);
+            status->setText("Copied "+text);
+            status->setToolTip(status->text());
+        });
+        copyRange->setToolTip("Copy the selection start and end times to the clipboard");
         range->addStretch();
         range->addWidget(length);
         auto tuningRow = row();
@@ -904,6 +911,7 @@ public:
         if (!valid) loop->setChecked(false);
         loop->setEnabled(valid);
         once->setEnabled(valid);
+        copyRange->setEnabled(valid);
         drillButton->setEnabled(valid);
         drillButton->setToolTip(valid ? "Practise a selection at increasing speeds" : "Select a range to start a drill");
         updateSaveControls();
