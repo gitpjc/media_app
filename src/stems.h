@@ -10,6 +10,7 @@
 namespace stems {
 inline constexpr int combinedGuitar=7;
 inline constexpr int count=8;
+inline constexpr int trackCount=count*2;
 inline const std::array<QString,count> names{
     "Guitar (Lead)","Guitar (Rhythm)","Bass","Drums","Vocals","Keyboards","Other instruments","Guitar (Combined)"
 };
@@ -20,6 +21,10 @@ struct Track {
     Media media;
     int level=100;
     bool solo=false, mute=false;
+    double offsetMs=0;
+    float matchGain=1;
+    bool uncertain=false;
+    bool generated=false;
 };
 
 // The original recording and the actual stem can have different rates
@@ -53,39 +58,66 @@ struct ExportLimits {
     }
 };
 struct State {
-    std::array<Track,count> tracks{};
+    std::array<Track,trackCount> tracks{};
+    int side=0; // 0 = A, 1 = B, 2 = individually chosen sources
+    std::array<int,count> preferred{};
+    bool match=false;
     bool visible=false, originalWave=true, active=false;
+    bool has(int bank) const {
+        for (int i=0;i<count;++i) if (tracks[i+bank*count].media.audio) return true;
+        return false;
+    }
+    bool paired(int i) const { return tracks[i%count].media.audio && tracks[i%count+count].media.audio; }
+    QString source(int i) const {
+        return tracks[i].generated ? "CueSlice" : "Imported";
+    }
+    QString label(int i) const {
+        QString result=names[i%count];
+        if (has(1)) {
+            result+=" - "+source(i);
+            if (paired(i) && source(i%count)==source(i%count+count)) result+=i<count ? " A" : " B";
+        }
+        return result;
+    }
+    bool selected(int i) const {
+        return side==2 ? (!paired(i) || preferred[i%count]==i/count) : i/count==side;
+    }
     int size() const {
         int n=0;
         for (const auto& t : tracks) if (t.media.audio) ++n;
         return n;
     }
-    MixSnapshot mix() const {
+    MixSnapshot mix(bool listening=true) const {
         if (!active) return {};
         bool solo=false;
         for (const auto& t : tracks) if (t.media.audio && t.solo) solo=true;
         auto result=std::make_shared<Mix>();
-        for (const auto& t : tracks)
-            if (t.media.audio && !t.mute && t.level && (!solo || t.solo))
-                result->push_back({t.media,t.level/100.f});
+        for (int i=0;i<trackCount;++i) {
+            const auto& t=tracks[i];
+            if (selected(i) && t.media.audio && !t.mute && t.level && (!solo || t.solo)) {
+                float gain=t.level/100.f;
+                if (listening && match && paired(i)) gain*=t.matchGain;
+                result->push_back({t.media,gain,t.offsetMs/1000});
+            }
+        }
         return result;
     }
-    QJsonObject json(const QString& source) const {
-        QDir dir=QFileInfo(source).absoluteDir();
-        QJsonObject files;
-        for (int i=0;i<count;++i) {
+    QJsonObject exportSettings() const {
+        QJsonObject settings;
+        for (int i=0;i<trackCount;++i) {
             const auto& t=tracks[i];
             if (!t.media.audio) continue;
-            files.insert(names[i],QJsonObject{{"file",dir.relativeFilePath(QFileInfo(t.media.path).absoluteFilePath())},
+            settings.insert(label(i),QJsonObject{
+                {"source",source(i)},{"offsetMs",t.offsetMs},{"selected",selected(i)},
                 {"levelPercent",t.level},{"solo",t.solo},{"mute",t.mute}});
         }
-        return {{"tracks",files},{"visible",visible},{"showOriginalWaveform",originalWave},{"activeMix",active}};
+        return {{"tracks",settings},{"visible",visible},{"showOriginalWaveform",originalWave},{"activeMix",active}};
     }
 };
 
 [[noreturn]] inline void error(QString message) { throw std::runtime_error(message.toUtf8().constData()); }
 
-inline Media validate(const QString& path,const Media& source) {
+inline Media validate(const QString& path,const Media& source,bool importing=false) {
     QFileInfo file(path);
     auto ext=file.suffix().toLower();
     if (!source.audio || (ext!="wav" && ext!="wave" && ext!="mp3" && ext!="flac") ||
@@ -94,40 +126,11 @@ inline Media validate(const QString& path,const Media& source) {
     Media m;
     try { m=inspect(file.absoluteFilePath()); }
     catch (const std::exception& e) { error(file.fileName()+"\n"+QString::fromUtf8(e.what())); }
-    if (!m.audio || m.video || std::abs(m.duration-source.duration)>0.10)
+    double tolerance=importing ? std::min(5.,source.duration*0.25) : 0.10;
+    if (!m.audio || m.video || std::abs(m.duration-source.duration)>tolerance)
         error(QString("%1 must be an aligned audio stem.\nExpected %2 s, found %3 s. "
                       "Use the full recording with its leading silence intact.")
               .arg(file.fileName()).arg(source.duration,0,'f',3).arg(m.duration,0,'f',3));
     return m;
-}
-
-inline State restore(const QJsonObject& root,const Media& source) {
-    State result;
-    if (!root.contains("mixer")) return result;
-    auto obj=root["mixer"].toObject();
-    auto files=obj["tracks"].toObject();
-    auto flag=[](QJsonValue v){
-        if (!v.isBool()) error("Invalid mixer flag.");
-        return v.toBool();
-    };
-    result.visible=flag(obj["visible"]);
-    result.originalWave=flag(obj["showOriginalWaveform"]);
-    result.active=flag(obj["activeMix"]);
-    for (int i=0;i<count;++i) {
-        if (!files.contains(names[i])) continue;
-        auto item=files[names[i]].toObject();
-        QString path=QDir::fromNativeSeparators(item["file"].toString());
-        if (path.isEmpty() || path.startsWith("//")) error("Invalid stem path.");
-        auto& t=result.tracks[i];
-        t.media=validate(QFileInfo(source.path).absoluteDir().absoluteFilePath(path),source);
-        for (int j=0;j<i;++j)
-            if (QFileInfo(result.tracks[j].media.path)==QFileInfo(t.media.path)) error("Duplicate stem in configuration.");
-        t.level=item["levelPercent"].toInt(-1);
-        if (t.level<0 || t.level>100) error("Stem levels must be between 0 and 100.");
-        t.solo=flag(item["solo"]);
-        t.mute=flag(item["mute"]);
-    }
-    if (!result.size() || files.size()!=result.size()) error("Missing or unrecognised mixer tracks.");
-    return result;
 }
 }

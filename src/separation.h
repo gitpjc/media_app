@@ -144,7 +144,7 @@ inline void manage(QWidget* parent,const QString& root,const stems::State& state
     QObject::connect(list,&QTreeWidget::itemSelectionChanged,&dialog,[&]{remove->setEnabled(!list->selectedItems().isEmpty());});
     QObject::connect(remove,&QPushButton::clicked,&dialog,[&]{
         if (QMessageBox::question(&dialog,"Delete cached stems?",
-            "Saved configurations referencing these stems will need the files regenerated. Delete the selected cached results?",
+            "Delete the selected cached results? You can generate these stems again later.",
             QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         bool failed=false;
         for (auto item : list->selectedItems()) {

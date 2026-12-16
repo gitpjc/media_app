@@ -53,7 +53,7 @@ struct Settings {
     DrillSettings drill{};
 };
 
-inline QJsonObject document(const QString& mediaPath,const Settings& s,const QJsonObject& mixer={}) {
+inline QJsonObject document(const QString& mediaPath,const Settings& s) {
     const QString ext=QFileInfo(mediaPath).suffix();
     if (!supportedExtension(ext)) fail("Unsupported recording extension.");
     const auto& d=s.drill;
@@ -67,7 +67,6 @@ inline QJsonObject document(const QString& mediaPath,const Settings& s,const QJs
                              {"speedIncrease",d.step/100.},{"repeatsPerSpeed",d.repeats},
                              {"keepLoopingAtTarget",d.keepLooping},{"countInBpm",d.bpm}}}
     };
-    if (!mixer.isEmpty()) root.insert("mixer",mixer);
     return root;
 }
 
@@ -78,8 +77,8 @@ inline void writeJson(const QString& path,const QJsonObject& root) {
         fail("Cannot save "+QDir::toNativeSeparators(path)+"\n"+file.errorString());
 }
 
-inline void write(const QString& mediaPath,const Settings& s,const QJsonObject& mixer={}) {
-    writeJson(pathFor(mediaPath),document(mediaPath,s,mixer));
+inline void write(const QString& mediaPath,const Settings& s) {
+    writeJson(pathFor(mediaPath),document(mediaPath,s));
 }
 
 inline QJsonObject read(const QString& path) {

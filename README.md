@@ -1,8 +1,30 @@
-# CueSlice 0.22.0
+# CueSlice 0.26.0
+
+## Portable sessions
+
+Choose **File → Save session…**, name the session and choose its parent folder. CueSlice creates `<name> (CueSlice Session)` containing `<name>-CueSlice-session.json`, the full original recording and full-length copies of every loaded stem, including muted and inactive tracks. A short timeline selection does not trim these copies.
+
+Original recordings and imported stems are copied byte for byte. Generated float WAVs stay in the processing cache. Session copies use FLAC at the lower of the recording and stem sample rates, with up to 24-bit integer precision limited by the known source depth. The float-to-integer conversion rounds samples. For 8-bit sources CueSlice uses 8-bit WAV. Timing, mixer and practice settings are stored separately.
+
+Names such as `CueSlice-Bass.flac` and `Imported-Guitar-Combined.flac` identify the source and instrument. Checksums stay in JSON. Two imported versions of one instrument use A/B suffixes. If a different file already occupies a name, a number such as ` (2)` protects the earlier copy. Older sessions still open. Use **Save session as…** to create a clean folder with the new layout.
+
+Use **File → Open session…**, **Recent Files** or drag the session JSON into CueSlice. Playback starts paused. The session restores the playhead, selection, loop, speed, pitch, save effects, drill settings and progress, zoom, mixer view, A/B or Custom choices, levels, solo, mute, alignment and loudness matching. Audio device, master volume, theme and window preferences stay local to the PC.
+
+**Save session…** updates the open session and reuses identical files. **Save session as…** creates a new independent folder. Existing sessions may retain earlier media after tracks change. For sharing, use **Save session as…** and move or zip the whole new folder. It contains the complete recording and loaded stems, even for a short practice passage. The separate configuration and stem export JSON files keep their existing purposes.
+
+**File → Restore last session on startup** is optional and off by default. It reopens the last session saved or opened when no explicit file is passed. Save before closing to keep changes. If a media file is missing, locate the matching copy when prompted. CueSlice checks SHA-256 fingerprints before changing the current session. Save again after locating files to include them in the folder.
+
+## Compare two stem sources
+
+1. Open the recording and generate stems. **A** holds the CueSlice tracks. Choose **Stems → Import existing stems…** and leave **B · Imported comparison** selected. Choose full-length stems from any app, check the assignments and apply. Two imported sets also work. Use A for the first set and B for the second.
+2. The mixer groups each **CueSlice** track and its **Imported** counterpart together in one scrolling list. Drag on any waveform to select the same passage everywhere. Solo an instrument and press **A** or **B** while playing, looping or drilling. Solo follows the instrument. Mute and level belong to each row. A missing soloed instrument on the other side produces silence.
+3. **Match loudness** reduces the louder side of each pair using estimated stereo RMS from up to three eight-second windows. This listening adjustment does not affect exports. Click a row's source button for a **Custom** mix with one source per instrument. Use **Original** to hear the recording.
+4. **Timing…** adjusts each track in milliseconds. Positive values delay playback and negative values advance it. Source B is checked against its matching A track or the recording. CueSlice compares waveform timing in short windows and warns when it cannot establish a consistent delay. Check uncertain tracks by ear. A fixed offset cannot correct drift or a different edit. Missing audio is padded with silence and excess audio is trimmed at the recording boundaries. Files on disk stay unchanged.
+5. **Save stems… → Select all → Selection only** exports the shared range from both sources at original track levels, including muted or inactive parts. Offsets are applied. With both sets loaded, names include the source, for example `Song-stem-Bass - CueSlice-clip.flac` and `Song-stem-Bass - Imported-clip.flac`. Two imported versions of the same instrument get A and B suffixes. The optional current mix uses the selected sources and mixer controls.
 
 ## Stem export records
 
-Each completed **Save stems…** batch writes `<recording>-stem.json` beside the audio files. It includes the CueSlice version, source filename, playback, selection, drill and mixer settings captured at export start. Mixer paths follow the configuration convention and are relative to the original recording where possible. The separate `exportRange` identifies the actual source interval even if a selection was highlighted while saving the entire recording. The `exportedFiles` list includes each saved instrument and optional mix, its audio format details and local timestamp with UTC offset. CueSlice asks before replacing a previous record. Use separate folders to keep records for multiple batches of the same song.
+Each completed **Save stems…** batch writes `<recording>-stem.json` beside the audio files. It includes the CueSlice version, source filename, playback, selection, drill and mixer settings captured at export start. Mixer entries retain instrument names, levels, mute and solo settings without storing track paths. The separate `exportRange` identifies the actual source interval even if a selection was highlighted while saving the entire recording. The `exportedFiles` list includes each saved instrument and optional mix, its audio format details and local timestamp with UTC offset. CueSlice asks before replacing a previous record. Use separate folders to keep records for multiple batches of the same song.
 
 ## File information and FLAC
 
@@ -16,7 +38,7 @@ Open a local WAV, FLAC, MP3 or MP4 with audio. Choose **Stems ▾ → Generate s
 
 Meta HTDemucs 6s estimates all its outputs on every pass. Only selected results are kept. It cannot separate lead and rhythm, and its piano and residual outputs do not cover CueSlice's full Keyboards and Other instruments definitions. Those choices remain disabled for generation. Individual parts can still be imported. A partial mix plays only the loaded instruments. Use **Original** to hear the complete recording. Generating combined guitar replaces separate guitar assignments after confirmation and keeps the original files.
 
-Selection jobs process up to ten extra seconds on each side and silence everything outside the requested boundaries. The cache uses full-length 44.1 kHz stereo float WAVs, about 20.2 MiB per minute per stem, with a 4 GiB limit per output. Repeating **Generate stems…** with the same source content and range loads matching results from **dist/cache/stems**. Speed and pitch changes do not invalidate cached audio. Opening a recording directly still resets the mixer. Saved configurations reference the cached files. **Manage cached stems…** protects loaded files, but deleting other results can break saved configurations until those parts are regenerated. Use **Save stems…** for independent copies.
+Selection jobs process up to ten extra seconds on each side and silence everything outside the requested boundaries. The cache uses full-length 44.1 kHz stereo float WAVs, about 20.2 MiB per minute per stem, with a 4 GiB limit per output. Repeating **Generate stems…** with the same source content and range loads matching results from **dist/cache/stems**. Speed and pitch changes do not invalidate cached audio. Opening a recording directly still resets the mixer. **Manage cached stems…** protects loaded files. Use **Save stems…** for independent copies.
 
 ### Optional local evaluation runtime
 
@@ -27,17 +49,17 @@ The optional model is for local evaluation only. Keep the checkpoint out of dist
 ## Practise with imported stems
 
 1. Open the original MP3, WAV, FLAC or MP4 with audio. Click **Stems** or press **M** to open the mixer, even before importing anything. Choose **Import existing stems…** in the mixer, Stems dropdown or File menu.
-2. Use **Choose files…** to assign common filenames, then check the assignments. Use **Browse…** for individual parts. One file per instrument is supported. Clear a field to remove a part. You can import a subset of the seven instruments or use combined guitar instead of separate parts.
+2. Use **Choose files…** to assign common filenames, then check the assignments. Use **Browse…** for individual parts. Each source supports one file per instrument. Clear a field to remove a part. You can import a subset of the seven instruments or use combined guitar instead of separate parts.
 3. Click **Apply stems**. **Active mix** plays only the assigned files. **Original** switches back to the recording. With a partial set, muting the only stem leaves silence. A complete backing track needs the other instruments too.
-4. **S** solos a track and **M** on its row mutes it. Multiple solos are supported. Moving a fader or using Solo or Mute switches to Active mix. Double-click a fader to restore 100%. During a drill the next pass picks up mix changes.
+4. **Solo** isolates an instrument and **Mute** silences a row. Multiple solos are supported. Moving a fader or using Solo or Mute switches to Active mix. Double-click a fader to restore 100%.
 5. Drag across any waveform to set a common selection. Scroll the instrument list vertically. Use Ctrl+wheel over a stem, the wheel over the original, or the zoom buttons to zoom. **Show original waveform** controls visibility independently of playback. Drag the divider under the video to resize it.
 6. Press **M** on the keyboard or click **Hide mixer** to return to the normal layout while keeping the selected audio. **Stems · Mix** indicates that the mix is still audible. Choose **Original** to hear the unmodified source.
 
-Use full-length, time-aligned WAV, FLAC or MP3 exports with the same start and leading silence. CueSlice checks that durations differ by at most 100 ms and pads or trims short end differences. It cannot detect a shifted performance or correct musical timing. Imported stems work without the optional AI runtime.
+Use full-length WAV, FLAC or MP3 exports. Imported durations may differ by up to five seconds or 25% of the recording, whichever is shorter. Imported stems work without the optional AI runtime.
 
 **Save stems…** in the mixer, Stems dropdown or File menu writes each selected instrument to a separate file at its original level, even when muted. The current mix is optional. Review the filename preview and choose a destination folder. Choose WAV, lossless FLAC or MP3 up to 320 kbps. Each export uses the lower sample rate of the original and its contributing stems, stepping down if required by MP3. WAV and FLAC use up to 24 bits within known source depths. For 8-bit sources use WAV. The MP3 menu offers the highest compatible bitrate for all checked outputs and 192 kbps when lower than that maximum. Lossy sources cap MP3 choices at the reported audio bitrate (an average for variable bitrate audio). Unknown lossy rates disable MP3. Saving as FLAC avoids additional lossy compression but cannot restore lost detail. For example, `Time On My Hands.mp3` produces `Time On My Hands-stem-Bass.mp3` and `Time On My Hands-stem-Guitar (Combined).mp3`. Selection exports add `-clip`. The main **Apply speed and pitch on save** checkbox controls processing and the SP, ST and CT suffix. For listening comparisons choose WAV or FLAC, the entire recording and original speed and pitch. Ordinary file and selection exports use the listening source, including mixed MP4 audio. Mixer settings are captured when export starts.
 
-**Save configuration** stores track references, levels, solos, mutes, listening source and mixer visibility. Keep the original, configuration and stems in the same relative folder structure when moving them. If a referenced stem is missing, opening the configuration leaves the current session intact. Opening the recording itself always resets to the original with the mixer hidden.
+**Save configuration** stores playback, selection and drill settings. Keep the configuration beside its original recording when moving them. Opening a configuration starts with the original audio and an empty mixer.
 
 ## Save and reopen a configuration
 

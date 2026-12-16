@@ -271,12 +271,14 @@ struct AudioReader {
     bool done=false;
     std::vector<float> samples;
     size_t used=0;
+    size_t silence=0;
 
-    AudioReader(const Media& m,const Clip& clip,int rate,int ch)
+    AudioReader(const Media& m,const Clip& clip,int rate,int ch,double delay=0)
         : decoder(m,AVMEDIA_TYPE_AUDIO),channels(ch),hz(m.rate),
-          first(std::llround(clip.start*hz)),last(std::llround(clip.end*hz)) {
+          first(std::llround((clip.start-delay)*hz)),last(std::llround((clip.end-delay)*hz)) {
         decoder.open();
-        if (clip.start>1) decoder.seek(clip.start-1);
+        silence=size_t(std::max(0LL,std::llround(delay*rate)-std::llround(clip.start*rate)))*ch;
+        if (clip.start-delay>1) decoder.seek(clip.start-delay-1);
         AVChannelLayout layout{};
         av_channel_layout_default(&layout,ch);
         auto codec=decoder.codec;
@@ -321,6 +323,10 @@ struct AudioReader {
         return !stop.stop_requested() && convert(nullptr,0);
     }
     void add(float* output,size_t remaining,float gain,std::stop_token stop) {
+        auto skip=std::min(silence,remaining);
+        silence-=skip;
+        output+=skip;
+        remaining-=skip;
         while (remaining) {
             if (used==samples.size() && !next(stop)) return;
             size_t n=std::min(remaining,samples.size()-used);
@@ -335,7 +341,7 @@ struct AudioReader {
 void mixBlocks(const Clip& c,int rate,int channels,std::stop_token stop,const Samples& send) {
     std::vector<std::unique_ptr<AudioReader>> readers;
     for (const auto& input : *c.mix)
-        readers.push_back(std::make_unique<AudioReader>(input.source,c,rate,channels));
+        readers.push_back(std::make_unique<AudioReader>(input.source,c,rate,channels,input.delaySeconds));
     auto left=std::llround(c.end*rate)-std::llround(c.start*rate);
     std::vector<float> sum(1024*channels);
     while (left>0 && !stop.stop_requested()) {

@@ -19,6 +19,7 @@ struct Media {
 struct MixInput {
     Media source;
     float gain;
+    double delaySeconds=0;
 };
 using Mix = std::vector<MixInput>;
 // Null selects the original. An empty mix is intentional silence.

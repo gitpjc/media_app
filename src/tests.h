@@ -687,16 +687,17 @@ int testApp(Window& window, const QString& folder) {
                     !practice.line->rulerOnly,"Hiding mixer preserves sound and zoom");
             chooseMixer();
             require(practice.line->rulerOnly,"Restore hidden original lane with ruler");
-            auto json=mixer->state.json(base);
-            config::write(base,{0.75,0.8,1.6,0,0,true,true,{}},json);
+            auto savedMixer=mixer->state;
             auto configPath=config::pathFor(base);
+            config::writeJson(configPath,practice.currentConfiguration());
+            require(!config::read(configPath).contains("mixer"),"Practice configuration omits loaded stems");
             practice.load(base);
             require(!mixer->state.size() && !practice.clip(false).mix && !mixer->list->isVisible(),
                     "Direct recording clears all stem state");
             practice.load(configPath);
-            require(mixer->state.visible && !mixer->state.originalWave && mixer->state.size()==7 &&
-                    mixer->state.tracks[4].mute && lead.level->value()==50 && practice.clip(true).mix->size()==6,
-                    "Configuration reopens seven relative stems, levels, mute and visibility");
+            require(!mixer->state.size() && !practice.clip(true).mix && practice.speed->value()==0.75 &&
+                    practice.line->start==0.8 && practice.line->end==1.6,"Configuration restores practice settings only");
+            mixer->install(savedMixer,false);
             stems::SaveOptions options;
             options.folder=settings.path();
             options.extension="wav";
@@ -711,6 +712,12 @@ int testApp(Window& window, const QString& folder) {
                     inspect(jobs[1].path).channels==2,"Batch WAV export transforms selection once and preserves stereo");
             practice.speed->setValue(0.75);
             auto report=config::read(record.path);
+            auto recordedTracks=report["mixer"].toObject()["tracks"].toObject();
+            require(recordedTracks.size()==7 && recordedTracks["Vocals"].toObject()["mute"].toBool() &&
+                    recordedTracks["Guitar (Lead)"].toObject()["levelPercent"].toInt()==50,
+                    "Stem export retains instrument names, levels and mute");
+            for (auto track : recordedTracks)
+                require(!track.toObject().contains("file"),"Stem export omits track paths");
             auto outputs=report["exportedFiles"].toArray();
             auto rangeInfo=report["exportRange"].toObject();
             auto created=QDateTime::fromString(report["createdAtLocal"].toString(),Qt::ISODateWithMs);
@@ -789,10 +796,6 @@ int testApp(Window& window, const QString& folder) {
             practice.showMixer(false);
             require(practice.line->video && !mixer->picture->isVisible() && !practice.zoomIn->isVisible(),
                     "Restore normal video panel without losing mix");
-            bool missing=false;
-            require(QFile::rename(tracks.tracks[0].media.path,settings.filePath("renamed.wav")),"Move test stem");
-            try { practice.load(configPath); } catch (const std::exception&) { missing=true; }
-            require(missing && practice.media.path==movie && mixer->state.size()==7,"Missing stem preserves the current session");
         }
         {
             Window studio(true);
@@ -960,6 +963,279 @@ int testApp(Window& window, const QString& folder) {
             studio.stemWorker.request_stop();
             require(waitUntil([&]{return !studio.jobProgress;}) && studio.status->text().contains("cancelled") &&
                     state.tracks[2].media.path==generated.path,"Cancelled generation preserves existing mixer");
+        }
+        {
+            Window ab(true);
+            ab.setAttribute(Qt::WA_DontShowOnScreen);
+            ab.resize(1221,790);
+            ab.show();
+            auto noise=fixture("timing.wav",{"-f","lavfi","-i","anoisesrc=d=3:r=48000:a=0.2:seed=31","-c:a","pcm_f32le"});
+            auto early=fixture("Imported-Bass.flac",{"-i",noise,"-af","atrim=start=0.549,volume=0.5"});
+            auto shorter=fixture("Imported-Drums.flac",{"-i",noise,"-t","2.451"});
+            auto late=fixture("delayed.flac",{"-i",noise,"-af","adelay=200","-t","3"});
+            ab.load(wave);
+            auto m=ab.mixer;
+            stems::State original;
+            original.active=original.visible=true;
+            for (int i : {2,3}) {
+                original.tracks[i].media=inspect(noise);
+                original.tracks[i].generated=true;
+            }
+            stems::Track delayed{inspect(late)};
+            stems::alignment::analyse(delayed,nullptr,original.tracks[2].media,{});
+            require(!delayed.uncertain && delayed.offsetMs==-200,"Detect late audio and advance it");
+            stems::Track unrelated{inspect(wave)};
+            stems::alignment::analyse(unrelated,nullptr,original.tracks[2].media,{});
+            require(unrelated.uncertain && unrelated.offsetMs==0,"Do not apply unreliable alignment");
+            auto longSource=fixture("long-reference.flac",{"-f","lavfi","-i","anoisesrc=d=249.754:r=44100:a=0.12:seed=79"});
+            auto longTrim=fixture("long-trim.flac",{"-i",longSource,"-af","atrim=start=0.549"});
+            stems::Track trimmed{inspect(longTrim)};
+            stems::alignment::analyse(trimmed,nullptr,inspect(longSource),{});
+            require(!trimmed.uncertain && std::abs(trimmed.offsetMs-549)<0.2,
+                    "Consistent alignment across 249.754 s and 249.205 s at 44.1 kHz");
+            QFile::remove(longSource);
+            QFile::remove(longTrim);
+            m->install(original,false);
+            require(m->rows[2].origin->text()=="CueSlice" && m->rows[2].origin->isVisible(),
+                    "Single source still identifies generated rows");
+            QTimer::singleShot(25,&ab,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto fields=dialog->findChildren<QLineEdit*>("stemPath");
+                fields[2]->setText(early);
+                fields[3]->setText(shorter);
+                dialog->grab().save(folder+"/compare-import.png");
+                dialog->findChild<QPushButton*>("primary")->click();
+            });
+            ab.importTracks->trigger();
+            int bass=stems::count+2;
+            require(m->state.size()==4 && m->state.tracks[2].media.path==noise &&
+                m->state.tracks[bass].offsetMs==549 && m->state.tracks[bass+1].offsetMs==0,
+                "Import B alongside A and distinguish leading and trailing 549 ms trims");
+            require(waitUntil([&]{return !m->rows[bass+1].wave->peaks.empty();}),"Comparison waveforms ready");
+            require(m->rows[bass].source->text().contains("Imported") && m->rows[2].source->text().contains("CueSlice"),
+                    "Paired rows show generated and imported origins");
+            m->rows[2].solo->click();
+            m->rows[bass].wave->select(0.3,1.6);
+            require(m->rows[2].wave->start==0.3 && m->rows[3].wave->end==1.6 &&
+                    ab.line->end==1.6,"Dragging B selects the same range on A and the original");
+            ab.loop->setChecked(true);
+            ab.grab().save(folder+"/compare.png");
+            m->compare(1);
+            auto alignedClip=ab.clip(false);
+            require(alignedClip.mix->size()==1 && QFileInfo(alignedClip.mix->front().source.path)==QFileInfo(early),
+                    "Solo follows Bass across sources");
+            std::vector<float> samples;
+            audioBlocks(alignedClip,48000,1,{},[&](const float* p,int n){ samples.insert(samples.end(),p,p+n); });
+            require(samples.size()==62400 && std::all_of(samples.begin(),samples.begin()+11952,[](float x){return x==0;})
+                    && std::abs(samples[11952])>0,"Aligned selection includes only the missing leading silence");
+            m->compare(0);
+            m->findChild<QCheckBox*>("matchLoudness")->click();
+            require(std::abs(ab.clip(false).mix->front().gain-0.5)<0.02 &&
+                    ab.prepareExport(Scope::Selection).clip.mix->front().gain==1,"Loudness match only affects listening");
+            m->rows[bass].source->click();
+            require(m->state.side==2 && m->state.selected(bass) && m->state.selected(3),"Custom mix keeps other A roles");
+            bool allSources=false;
+            QTimer::singleShot(30,&ab,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto preview=dialog->findChild<QListWidget*>("stemFilenames");
+                dialog->findChild<QComboBox*>("exportRange")->setCurrentIndex(1);
+                for (auto button : dialog->findChildren<QPushButton*>()) if (button->text()=="Clear") button->click();
+                bool cleared=preview->count()==0;
+                for (auto button : dialog->findChildren<QPushButton*>()) if (button->text()=="Select all") button->click();
+                allSources=cleared && preview->count()==4 && preview->item(0)->text().contains("CueSlice-clip") &&
+                    preview->item(1)->text().contains("Imported-clip");
+                dialog->grab().save(folder+"/compare-save.png");
+                dialog->reject();
+            });
+            m->saveButton->click();
+            require(allSources,"One shared selection for both sources, including soloed-out instruments");
+            stems::SaveOptions combinedSave;
+            combinedSave.folder=settings.path();
+            combinedSave.extension="flac";
+            combinedSave.selection=true;
+            for (int i : {2,3,bass,bass+1}) combinedSave.individual[i]=true;
+            auto allJobs=ab.stemExports(combinedSave);
+            ab.startExport(allJobs,"Saving both sources",ab.stemRecord(combinedSave));
+            require(waitUntil([&]{return !ab.exporting;}),"Save A and B together");
+            for (const auto& job : allJobs)
+                require(std::abs(inspect(job.path).duration-1.3)<0.0001,"Same duration for all exported clips");
+            ab.volume=0.f;
+            ab.start(true);
+            int transport=ab.run;
+            require(waitUntil([&]{return ab.position>0.45;}),"A/B loop plays");
+            m->compare(0);
+            require(waitUntil([&]{return ab.position>0.8;}) && ab.run==transport && ab.playing,"A/B preserves loop transport");
+            ab.pause();
+            ab.setRange(0.7,1.05);
+            ab.drill.settings={85,95,10,2,false,240};
+            ab.drill.countFrame=-1;
+            ab.drill.audiblePass=0;
+            ab.setDrilling(true);
+            ab.start(true);
+            require(waitUntil([&]{return ab.drill.audiblePass==1;}),"Comparison drill advances");
+            m->compare(1);
+            require(waitUntil([&]{return !ab.playing;}) && ab.drill.audiblePass==3,"Switch mid-drill without losing repeats");
+            ab.theme->setChecked(false);
+            ab.grab().save(folder+"/compare-light.png");
+            QTimer::singleShot(30,&ab,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto edits=dialog->findChildren<QDoubleSpinBox*>();
+                for (auto edit : edits) if (edit->value()==549) edit->setValue(-10);
+                dialog->grab().save(folder+"/compare-timing.png");
+                dialog->accept();
+            });
+            m->adjustTiming();
+            require(m->state.tracks[bass].offsetMs==-10 && m->state.tracks[2].offsetMs==0,
+                    "Manual delay adjustment applies only to the chosen track");
+            auto eight=m->state;
+            for (int i : {4,stems::combinedGuitar}) {
+                eight.tracks[i]=eight.tracks[3];
+                eight.tracks[i+stems::count]=eight.tracks[3+stems::count];
+            }
+            m->install(eight,false);
+            require(waitUntil([&]{ return !m->rows.back().wave->peaks.empty(); }),"Eight mixer lanes ready");
+            m->rows[2].solo->click();
+            for (bool dark : {true,false}) {
+                ab.theme->setChecked(dark);
+                QCoreApplication::processEvents();
+                auto area=m->list->viewport();
+                auto width=m->rows[2].wave->mapTo(area,QPoint()).x();
+                area->grab(QRect(0,0,width,area->height())).save(folder+(dark ? "/labels-dark.png" : "/labels-light.png"));
+                require(m->rows[2].source->height()<=22 && m->rows[2].source->text()=="CueSlice" &&
+                        m->rows[bass].source->text()=="Imported","Compact source selectors in both themes");
+            }
+            ab.setRange(0.25,2.8);
+            ab.seek(1.3);
+            ab.loop->setChecked(true);
+            ab.speed->setValue(0.85);
+            ab.pitch->setValue(-3);
+            ab.cents->setValue(14);
+            ab.effects->setChecked(true);
+            ab.line->setView(0.8,1.2);
+            m->rows[2].source->click();
+            m->rows[bass].level->setValue(47);
+            m->rows[3].mute->click();
+            m->rows[4].solo->click();
+            m->showWave->setChecked(false);
+            ab.drill.audiblePass=2;
+            ab.drill.countFrame=-1;
+            ab.setDrilling(true);
+            auto expectedMix=m->state.exportSettings();
+            auto expectedPractice=ab.currentConfiguration();
+            auto chooseSession=[&](QString title){
+                QTimer::singleShot(30,&ab,[&,title]{
+                    auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog) return;
+                    auto fields=dialog->findChildren<QLineEdit*>();
+                    fields[0]->setText(title);
+                    fields[1]->setText(settings.path());
+                    dialog->grab().save(folder+"/save-session.png");
+                    dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+                });
+            };
+            chooseSession("Practice");
+            ab.saveSessionAction->trigger();
+            auto saved=ab.sessionPath;
+            require(saved.endsWith("Practice (CueSlice Session)/Practice-CueSlice-session.json") && QFileInfo::exists(saved),
+                    "First session save creates a dedicated folder with a JSON file");
+            auto manifest=config::read(saved);
+            auto tracksJson=manifest["mixer"].toObject()["tracks"].toArray();
+            require(tracksJson.size()==8 && !QJsonDocument(manifest).toJson().contains(settings.path().toUtf8()) &&
+                    !QJsonDocument(manifest).toJson().contains("cache/"),"Eight session tracks without cache or machine paths");
+            auto before=QFileInfo(saved).absoluteDir().entryList(QDir::Files);
+            auto sessionFolder=QFileInfo(saved).absoluteDir();
+            auto packagedBass=sessionFolder.filePath("CueSlice-Bass.flac");
+            auto bassInfo=inspect(packagedBass);
+            require(before.contains("CueSlice-Guitar-Combined.flac") && before.contains("Imported-Bass.flac") &&
+                    before.contains("Imported-Guitar-Combined.flac") && bassInfo.bitDepth==16 &&
+                    bassInfo.rate==48000 && bassInfo.duration==3 && QFileInfo(packagedBass).size()<QFileInfo(noise).size(),
+                    "Session compresses full float WAV to source-limited FLAC with descriptive filenames");
+            auto fingerprint=[](const QString& path){return sessions::digest(path,[](QString){});};
+            require(fingerprint(sessionFolder.filePath("Imported-Bass.flac"))==fingerprint(early) &&
+                    fingerprint(sessionFolder.filePath("source.wav"))==fingerprint(wave),
+                    "Original and imported media are byte-identical");
+            ab.saveSessionAction->trigger();
+            require(before.size()==10 && before==QFileInfo(saved).absoluteDir().entryList(QDir::Files),
+                    "Save session reuses unchanged full-length media");
+            ab.load(silent);
+            require(ab.sessionPath.isEmpty() && QDir(settings.path()).rename("Practice (CueSlice Session)","Relocated"),
+                    "Move a saved session independently of its original assets");
+            auto moved=settings.filePath("Relocated/Practice-CueSlice-session.json");
+            QSettings startup(settings.filePath("restore.ini"),QSettings::IniFormat);
+            ab.restorePreferences(&startup);
+            ab.restoreSession->setChecked(true);
+            ab.load(moved);
+            require(ab.sessionPath==moved && ab.currentConfiguration()==expectedPractice && ab.position==1.3 &&
+                    ab.line->offset==0.8 && ab.line->visible==1.2 && !ab.playing && ab.drilling &&
+                    ab.drill.audiblePass==2,"Restore moved session with selection, playhead, zoom and paused drill");
+            require(m->state.exportSettings()==expectedMix && m->state.match && m->state.side==2 &&
+                    m->state.tracks[bass].media.path.startsWith(settings.filePath("Relocated/")) &&
+                    m->state.tracks[2].media.duration==3,"Restore custom sources, alignment, levels and full tracks");
+            chooseSession("Portable (CueSlice Session)");
+            ab.saveSessionAsAction->trigger();
+            auto portable=ab.sessionPath;
+            require(portable.endsWith("Portable (CueSlice Session)/Portable-CueSlice-session.json") &&
+                    fingerprint(QFileInfo(portable).absoluteDir().filePath("CueSlice-Bass.flac"))==
+                    fingerprint(settings.filePath("Relocated/CueSlice-Bass.flac")),
+                    "Save As avoids duplicate folder suffix and copies existing FLAC without re-encoding");
+            ab.load(movie);
+            ab.resumeLastSession();
+            require(ab.sessionPath==portable && m->state.size()==8,"Opt-in startup reopens the last saved session");
+            ab.stopDrill();
+            ab.volume=0;
+            ab.toggle();
+            require(ab.playing && ab.position>=1.3 && waitUntil([&]{ return ab.position>1.4; }),
+                    "Resume loop at the restored playhead");
+            ab.pause();
+            auto missingPath=QFileInfo(moved).absoluteDir().filePath(tracksJson[0].toObject()["file"].toString());
+            auto relocatedFile=settings.filePath("relinked.flac");
+            require(QFile::rename(missingPath,relocatedFile),"Simulate missing track");
+            ab.load(moved);
+            require(ab.sessionPath==portable && m->state.size()==8,"Cancel missing file recovery without changing current session");
+            CodecInfo checkedInfo;
+            auto recovered=sessions::read(moved,checkedInfo,[&](QString){return relocatedFile;},[](QString){});
+            require(recovered.mixer.tracks[2].media.path==relocatedFile,"Locate exact missing audio by checksum");
+            bool wrongFile=false;
+            try { sessions::read(moved,checkedInfo,[&](QString){return shorter;},[](QString){}); }
+            catch (const std::exception&) { wrongFile=true; }
+            require(wrongFile,"Reject the wrong replacement file");
+            auto cancelPath=settings.filePath("Cancelled/Cancelled-CueSlice-session.json");
+            try { sessions::save(cancelPath,ab.sessionSnapshot(),true,[](QString){throw sessions::Cancelled{};}); }
+            catch (sessions::Cancelled&) {}
+            require(!QFileInfo(cancelPath).absoluteDir().exists(),"Cancelled Save As leaves no partial package");
+            ab.load(movie);
+            auto videoPath=settings.filePath("Video/Video-CueSlice-session.json");
+            sessions::save(videoPath,ab.sessionSnapshot(),true,[](QString){});
+            ab.load(videoPath);
+            require(ab.media.video && ab.media.audio && !m->state.size(),"Session supports MP4 without stems");
+            auto oldFolder=settings.filePath("Legacy");
+            require(QDir().mkdir(oldFolder),"Prepare previous session layout");
+            auto oldOriginal=oldFolder+"/source.flac";
+            auto oldStem=oldFolder+"/A-Bass-123456789abc.wav";
+            require(QFile::copy(flac,oldOriginal) && QFile::copy(noise,oldStem),"Copy legacy media");
+            auto legacy=manifest;
+            legacy["recording"]=QJsonObject{{"file","source.flac"},{"sha256",fingerprint(oldOriginal)}};
+            legacy["mediaExtension"]="flac";
+            auto legacyMix=legacy["mixer"].toObject();
+            auto legacyBass=tracksJson[0].toObject();
+            legacyBass.remove("generatedFromSha256");
+            legacyBass["file"]=QFileInfo(oldStem).fileName();
+            legacyBass["sha256"]=fingerprint(oldStem);
+            legacyMix["tracks"]=QJsonArray{legacyBass};
+            legacy["mixer"]=legacyMix;
+            auto oldPath=oldFolder+"/Legacy-CueSlice-session.json";
+            config::writeJson(oldPath,legacy);
+            ab.load(oldPath);
+            require(m->state.size()==1 && m->state.tracks[2].generated,"Open a session with an ID-suffixed float WAV");
+            chooseSession("Repacked");
+            ab.saveSessionAsAction->trigger();
+            auto repacked=QFileInfo(ab.sessionPath).absoluteDir();
+            require(inspect(repacked.filePath("CueSlice-Bass.flac")).bitDepth==24 &&
+                    fingerprint(repacked.filePath("source.flac"))==fingerprint(flac) &&
+                    fingerprint(oldStem)==fingerprint(noise),"Repack old session in 24-bit FLAC and keep original files intact");
         }
         {
             Window lossless(true);

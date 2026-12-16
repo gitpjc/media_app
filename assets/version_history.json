@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.26.0",
+    "changedAt": "2026-12-16T21:36:00+11:00",
+    "summary": "Smaller session folders with descriptive stem names.",
+    "details": "New folders end in (CueSlice Session). Generated stems are saved as FLAC within source limits. Original and imported files retain their audio formats. Stem names use CueSlice or Imported and the instrument, with checksums kept in JSON."
+  },
+  {
+    "version": "0.25.0",
+    "changedAt": "2026-12-16T21:15:00+11:00",
+    "summary": "Save, move and reopen complete CueSlice sessions.",
+    "details": "Save session creates a folder with the original recording, all loaded stems and a session JSON file. Restore the mixer, custom sources, offsets, selection, zoom, playback position and drill progress. Save session as makes an independent copy. Optionally reopen the last saved session at startup."
+  },
+  {
+    "version": "0.24.1",
+    "changedAt": "2026-12-16T20:12:00+11:00",
+    "summary": "Made mixer source labels more compact.",
+    "details": "Small source selectors replace the wide badges below bold instrument names. The toolbar identifies both sources and the controls spell out Solo and Mute. Removed the redundant Reference text beside the original waveform. Documented the ten-file CueSlice and Moises AI comparison in DOCO/Codex/Stem_Seperation_Quality_Progress.md."
+  },
+  {
+    "version": "0.24.0",
+    "changedAt": "2026-12-16T19:59:10+11:00",
+    "summary": "Compare CueSlice and imported stems with A and B.",
+    "details": "CueSlice and Imported tracks share one list and selection. Switch with A and B during playback, loops or drills. Solo follows the instrument. Adjust timing, match listening levels or choose individual sources for a custom mix. Select all in Save stems to export both sets together."
+  },
+  {
+    "version": "0.23.0",
+    "changedAt": "2026-12-16T19:45:00+11:00",
+    "summary": "Removed stem paths from saved JSON files.",
+    "details": "Practice configurations restore playback, selection and drill settings with an empty mixer. Stem export records keep mixer settings and exported filenames without local paths."
+  },
+  {
     "version": "0.22.0",
     "changedAt": "2026-12-15T21:28:00+11:00",
     "summary": "Save stems now includes a JSON export record.",

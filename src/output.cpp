@@ -155,7 +155,8 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
           const std::atomic<Tuning>& tuning, DrillSession* drill, const LiveMix* live) {
     int pass=drill ? drill->audiblePass.load() : 0;
     auto nextPass=[&]{ return drill ? drill->settings.advance(pass) : c.loop; };
-    double from=drill ? time.load() : c.start;
+    // Resume at the paused playhead once, then loop from the selection start.
+    double from=c.loop || drill ? time.load() : c.start;
     int countStart=drill ? drill->countFrame.load() : -1;
     if (!c.media.audio) {
         if (countStart>=0) Output(deviceId).countIn(*drill,stop,volume,true);
@@ -227,8 +228,7 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
                     WaitForSingleObject(device.event,25);
                     continue;
                 }
-                // A drill takes mixer changes on the next pass, without resetting its count-in.
-                bool remix=live && !drill && live->load()!=part.mix;
+                bool remix=live && live->load()!=part.mix;
                 if (transition.empty() && count>=fade && (settingsForPass()!=active || remix) && device.written>first) {
                     transition.assign(data,data+2*fade);
                     decode.request_stop();

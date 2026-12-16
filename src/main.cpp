@@ -6,6 +6,7 @@
 #include "mixer.h"
 #include "stemdialogs.h"
 #include "stemjob.h"
+#include "session.h"
 #include <SoundTouch.h>
 extern "C" {
 #include <libavutil/avutil.h>
@@ -101,6 +102,8 @@ public:
     bool drilling=false;
     int shownPass=-1;
     QAction *fileExport, *selectionExport, *saveConfig;
+    QAction *saveSessionAction, *saveSessionAsAction, *restoreSession;
+    QString sessionPath;
     enum class Scope { EntireFile, Selection };
     QDoubleSpinBox *speed, *pitch, *cents;
     QTimeEdit *in, *out;
@@ -150,6 +153,20 @@ public:
         saveConfig->setEnabled(false);
         importTracks=file->addAction("Import existing stems…",this,&Window::importStems);
         saveTracks=file->addAction("Save stems…",this,&Window::saveStems);
+        file->addSeparator();
+        file->addAction("Open session…",this,[this]{
+            auto path=QFileDialog::getOpenFileName(this,"Open session",{},"CueSlice sessions (*-CueSlice-session.json)");
+            if (!path.isEmpty()) load(path);
+        });
+        saveSessionAction=file->addAction("Save session…",this,[this]{saveSession(false);});
+        saveSessionAsAction=file->addAction("Save session as…",this,[this]{saveSession(true);});
+        saveSessionAction->setEnabled(false);
+        saveSessionAsAction->setEnabled(false);
+        restoreSession=file->addAction("Restore last session on startup");
+        restoreSession->setCheckable(true);
+        connect(restoreSession,&QAction::toggled,this,[this](bool enabled){
+            if (windowSettings) windowSettings->setValue("sessions/restore",enabled);
+        });
         file->addSeparator();
         file->addAction("E&xit", this, &QWidget::close);
         auto view = menuBar()->addMenu("&View");
@@ -388,6 +405,8 @@ public:
         shortcut(Qt::Key_End,"Jump to file end",[this]{ seek(media.duration); });
         shortcut(Qt::Key_S,"Set selection start",[this]{ mark(true); });
         shortcut(Qt::Key_E,"Set selection end",[this]{ mark(false); });
+        shortcut(Qt::Key_A,"Listen to mixer source A",[this]{ mixer->compare(0); });
+        shortcut(Qt::Key_B,"Listen to mixer source B",[this]{ mixer->compare(1); });
         connect(theme,&QToolButton::toggled,this,[this]{ styleWindow(); });
         connect(&refresh,&QTimer::timeout,this,[this]{ repaintTime(); });
         adjust.setSingleShot(true);
@@ -403,6 +422,7 @@ public:
     }
     void restorePreferences(QSettings* prefs) {
         windowSettings = prefs;
+        restoreSession->setChecked(prefs->value("sessions/restore",false).toBool());
         recentFiles = prefs->value("recentFiles").toStringList().mid(0,recentLimit);
         rememberSize->setChecked(prefs->value("window/rememberSize",false).toBool());
         if (!rememberSize->isChecked()) return;
@@ -668,6 +688,17 @@ public:
             QWidget#mixBar QPushButton#listenMode { min-width:68px; font-weight:600; }
             QFrame#instrument QPushButton { padding:0; min-height:18px; }
             QFrame#instrument QPushButton:checked { background:%5; color:%2; }
+            QWidget#compareBar QPushButton { padding:3px 8px; }
+            QFrame#instrument QRadioButton { font-size:9pt; spacing:5px; padding:0; }
+            QFrame#instrument QRadioButton::indicator {
+                width:10px; height:10px; border-radius:6px; border:1px solid %6; background:transparent; }
+            QFrame#instrument QRadioButton::indicator:checked { background:%5; border-color:%5; }
+            QFrame#instrument QRadioButton#sourceB::indicator:checked { background:%7; border-color:%7; }
+            QFrame#instrument QRadioButton:hover { color:%8; }
+            QPushButton#sourceA:checked {
+                background:#51e1bf; color:#10232b; }
+            QPushButton#sourceB:checked {
+                background:#78c4ff; color:#10232b; }
             QFrame#instrument QPushButton#mute:checked { background:#fa927c; color:#152330; }
             QSplitter#mixSplit::handle:vertical { background:%4; margin:3px 0; }
             QSplitter#mixSplit::handle:vertical:hover { background:%7; }
@@ -924,7 +955,7 @@ public:
         double t = position.load();
         if (drilling) c.loop=true;
         if (resume && !c.loop && t>=c.start && t<c.end) c.start=t;
-        position=drilling && resume && t>=c.start && t<c.end-0.001 ? t : c.start;
+        position=c.loop && resume && t>=c.start && t<c.end-0.001 ? t : c.start;
         line->reveal(position.load());
         playing=true;
         if (drilling) {
@@ -992,16 +1023,16 @@ public:
         recentMenu->addAction(clearAction);
     }
     void browse() {
-        auto path = QFileDialog::getOpenFileName(this,"Open recording or configuration",{},
-            "Media and configurations (*.mp3 *.wav *.wave *.flac *.mp4 *-CueSplice.json);;"
+        auto path = QFileDialog::getOpenFileName(this,"Open recording, configuration or session",{},
+            "Media and configurations (*.mp3 *.wav *.wave *.flac *.mp4 *-CueSplice.json *-CueSlice-session.json);;"
+            "CueSlice sessions (*-CueSlice-session.json);;"
             "FLAC audio (*.flac);;"
             "CueSlice configurations (*-CueSplice.json *-CueSplice.json.mp3 *-CueSplice.json.wav *-CueSplice.json.wave *-CueSplice.json.flac *-CueSplice.json.mp4)");
         if (!path.isEmpty()) load(path);
     }
     QJsonObject currentConfiguration() const {
         return config::document(media.path,{speed->value(),line->start,line->end,qRound(pitch->value()),
-            qRound(cents->value()),loop->isChecked(),effects->isChecked(),drill.settings},
-            mixer->state.size() ? mixer->state.json(media.path) : QJsonObject{});
+            qRound(cents->value()),loop->isChecked(),effects->isChecked(),drill.settings});
     }
     void saveConfiguration() {
         if (media.path.isEmpty()) return;
@@ -1022,27 +1053,176 @@ public:
             QMessageBox::warning(this,"Cannot save configuration",QString::fromUtf8(e.what()));
         }
     }
+    void rememberSession(const QString& path) {
+        sessionPath=path;
+        if (!path.isEmpty() && windowSettings) windowSettings->setValue("sessions/last",path);
+        setWindowTitle(path.isEmpty() ? "CueSlice" : QFileInfo(path).fileName().chopped(sessions::suffix.size())+" — CueSlice");
+    }
+    void resumeLastSession() {
+        if (!windowSettings || !restoreSession->isChecked()) return;
+        auto path=windowSettings->value("sessions/last").toString();
+        if (!sessions::isSession(path)) return;
+        if (QFileInfo(path).isFile()) load(path);
+        else status->setText("Last session moved. Use File → Open session… to locate it.");
+    }
+    sessions::Snapshot sessionSnapshot() const {
+        sessions::Snapshot s;
+        s.practice=currentConfiguration();
+        s.original=media;
+        s.mixer=mixer->state;
+        s.position=position.load();
+        s.offset=line->offset;
+        s.span=line->visible;
+        s.scroll=mixer->list->verticalScrollBar()->value();
+        s.split=mixer->sizes();
+        if (drilling) {
+            s.pass=drill.audiblePass.load();
+            s.countFrame=drill.countFrame.load();
+        }
+        return s;
+    }
+    // Keep disk copies and validation off the UI thread. Finish validation before replacing the current session.
+    void sessionTask(QString title,const std::function<void(const sessions::Progress&,const sessions::Locate&,std::stop_token)>& task) {
+        QProgressDialog progress(title,"Cancel",0,0,this);
+        progress.setWindowTitle(title);
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumWidth(400);
+        progress.setMinimumDuration(0);
+        progress.setValue(0);
+        QEventLoop done;
+        std::exception_ptr failure;
+        std::jthread worker([&](std::stop_token stop){
+            QString last;
+            auto report=[&](QString file){
+                if (stop.stop_requested()) throw sessions::Cancelled{};
+                if (last==file) return;
+                last=file;
+                QMetaObject::invokeMethod(&progress,[&,file]{progress.setLabelText(title+"\n"+file);},Qt::QueuedConnection);
+            };
+            auto locate=[&](QString file){
+                QString replacement;
+                QMetaObject::invokeMethod(&progress,[&]{
+                    if (!testMode && !stop.stop_requested())
+                        replacement=QFileDialog::getOpenFileName(&progress,"Locate missing session file — "+file,{},
+                            "Media (*.wav *.wave *.mp3 *.flac *.mp4)");
+                },Qt::BlockingQueuedConnection);
+                return replacement;
+            };
+            try { task(report,locate,stop); }
+            catch (...) { failure=std::current_exception(); }
+            QMetaObject::invokeMethod(&done,&QEventLoop::quit,Qt::QueuedConnection);
+        });
+        connect(&progress,&QProgressDialog::canceled,this,[&]{worker.request_stop();});
+        done.exec();
+        worker.join();
+        if (failure) std::rethrow_exception(failure);
+    }
+    QString newSessionPath() {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Save session as");
+        auto layout=new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel("<b>Session name</b>"));
+        auto title=new QLineEdit(sessionPath.isEmpty() ? QFileInfo(media.path).completeBaseName() :
+            QFileInfo(sessionPath).fileName().chopped(sessions::suffix.size())+" copy");
+        layout->addWidget(title);
+        layout->addWidget(new QLabel("Save in"));
+        auto row=new QHBoxLayout;
+        auto folder=new QLineEdit(QDir::toNativeSeparators(sessionPath.isEmpty() ?
+            QFileInfo(media.path).absolutePath() : QDir::cleanPath(QFileInfo(sessionPath).absoluteDir().absoluteFilePath(".."))));
+        row->addWidget(folder);
+        auto browseFolder=new Rounded<QPushButton>("Browse…");
+        row->addWidget(browseFolder);
+        layout->addLayout(row);
+        connect(browseFolder,&QPushButton::clicked,&dialog,[&]{
+            auto dir=QFileDialog::getExistingDirectory(&dialog,"Choose parent folder",folder->text());
+            if (!dir.isEmpty()) folder->setText(QDir::toNativeSeparators(dir));
+        });
+        qint64 bytes=QFileInfo(media.path).size();
+        for (const auto& t : mixer->state.tracks) if (t.media.audio) bytes+=QFileInfo(t.media.path).size();
+        auto contents=QString("The folder will include the original recording");
+        int tracks=mixer->state.size();
+        if (tracks) contents+=QString(" and %1 %2").arg(tracks).arg(tracks==1 ? "stem" : "stems");
+        layout->addWidget(new QLabel(contents+".\nSource files total "+QLocale().formattedDataSize(bytes)+". Generated stems use FLAC where supported.\n"
+            "Move or share the whole folder to keep the files together."));
+        auto preview=new QLabel;
+        preview->setTextFormat(Qt::PlainText);
+        preview->setWordWrap(true);
+        layout->addWidget(preview);
+        auto buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);
+        QString path;
+        auto refreshPath=[&]{
+            auto base=title->text().trimmed();
+            if (base.endsWith(sessions::folderSuffix,Qt::CaseInsensitive)) base.chop(sessions::folderSuffix.size());
+            auto parent=QDir::fromNativeSeparators(folder->text().trimmed());
+            auto dir=QDir(parent).filePath(base+sessions::folderSuffix);
+            path=QDir(dir).filePath(base+sessions::suffix);
+            QString error;
+            if (base.isEmpty() || base.endsWith('.') || base.contains(QRegularExpression(R"([<>:"/\\|?*])")))
+                error="Enter a valid session name.";
+            else if (!QDir::isAbsolutePath(parent) || !QDir(parent).exists()) error="Choose an existing parent folder.";
+            else if (QFileInfo::exists(dir)) error="This folder already exists. Choose a new name.";
+            preview->setText(error.isEmpty() ? QDir::toNativeSeparators(path) : error);
+            buttons->button(QDialogButtonBox::Save)->setEnabled(error.isEmpty());
+        };
+        connect(title,&QLineEdit::textChanged,&dialog,refreshPath);
+        connect(folder,&QLineEdit::textChanged,&dialog,refreshPath);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        refreshPath();
+        title->selectAll();
+        dialog.resize(530,dialog.sizeHint().height());
+        return dialog.exec()==QDialog::Accepted ? path : QString();
+    }
+    void saveSession(bool saveAs) {
+        if (!saveSessionAction->isEnabled()) return;
+        bool create=saveAs || sessionPath.isEmpty();
+        auto path=create ? newSessionPath() : sessionPath;
+        if (path.isEmpty()) return;
+        try {
+            auto snapshot=sessionSnapshot();
+            sessionTask("Saving session…",[&](const auto& report,const auto&,std::stop_token stop){
+                sessions::save(path,snapshot,create,report,stop);
+            });
+            rememberSession(path);
+            rememberFile(path);
+            status->setText("Saved "+QFileInfo(path).fileName());
+            status->setToolTip(QDir::toNativeSeparators(path));
+        } catch (sessions::Cancelled&) { status->setText("Session save cancelled"); }
+        catch (const std::exception& e) {
+            if (testMode) throw;
+            QMessageBox::warning(this,"Cannot save session",QString::fromUtf8(e.what()));
+        }
+    }
     void load(QString path) {
         Media next;
         CodecInfo nextInfo;
         config::Settings settings;
-        stems::State tracks;
         const bool isConfig=config::isConfiguration(path);
+        const bool isSession=sessions::isSession(path);
+        sessions::Snapshot restored;
         try {
-            if (isConfig) {
+            if (isSession) {
+                sessionTask("Opening session…",[&](const auto& report,const auto& locate,std::stop_token){
+                    restored=sessions::read(path,nextInfo,locate,report);
+                });
+                next=restored.original;
+                settings=config::settings(restored.practice,next.duration);
+            } else if (isConfig) {
                 auto root=config::read(path);
                 next=inspect(config::mediaFor(path,root),&nextInfo);
                 settings=config::settings(root,next.duration);
-                tracks=stems::restore(root,next);
             } else next=inspect(path,&nextInfo);
         }
+        catch (sessions::Cancelled&) { return; }
         catch (std::exception& e) {
             if (testMode) throw;
-            QMessageBox::warning(this,isConfig ? "Cannot open configuration" : "Cannot open file",
+            QMessageBox::warning(this,isSession ? "Cannot open session" : isConfig ? "Cannot open configuration" : "Cannot open file",
                                  QString::fromUtf8(e.what()));
             return;
         }
         rememberFile(path);
+        rememberSession(isSession ? path : QString());
         saveConfig->setEnabled(true);
         stemWorker.request_stop();
         pause();
@@ -1062,7 +1242,7 @@ public:
         line->setView(0,media.duration);
         line->image={};
         line->peaks.clear();
-        mixer->install(std::move(tracks),media.video);
+        mixer->install(restored.mixer,media.video);
         updateWaveView();
         setRange(settings.start,settings.end);
         selectionOnly=false;
@@ -1079,9 +1259,23 @@ public:
         status->setText(media.video ? "Drag to select   ·   Click to seek   ·   Space to play or pause"
                                     : "Drag to select   ·   Click to seek   ·   Scroll to zoom");
         status->setToolTip({});
-        if (isConfig) {
-            position=settings.start;
+        if (isSession) {
+            line->setView(restored.offset,restored.span);
+            if (media.video && restored.mixer.visible) mixer->setSizes(restored.split);
+            QTimer::singleShot(0,this,[this,id=generation,scroll=restored.scroll]{
+                if (generation==id) mixer->list->verticalScrollBar()->setValue(scroll);
+            });
+            if (restored.pass>=0) {
+                drill.audiblePass=restored.pass;
+                drill.countFrame=restored.countFrame;
+                shownPass=-5;
+                setDrilling(true);
+            }
+        }
+        if (isConfig || isSession) {
+            position=isSession ? restored.position : settings.start;
             repaintTime();
+            if (drilling) drillState->setText("Drill paused");
             status->setText("Loaded "+QFileInfo(path).fileName());
             status->setToolTip(QDir::toNativeSeparators(path));
         }
@@ -1133,6 +1327,8 @@ public:
         mixer->generateButton->setToolTip(generateTracks->toolTip());
         cacheTracks->setEnabled(!jobProgress && !exporting);
         saveTracks->setEnabled(populated && !exporting);
+        saveSessionAction->setEnabled(media.duration>0 && !jobProgress && !exporting);
+        saveSessionAsAction->setEnabled(saveSessionAction->isEnabled());
         mixer->saveButton->setEnabled(saveTracks->isEnabled());
         showTracks->setEnabled(media.audio);
         showTracks->setChecked(state.visible);
@@ -1170,7 +1366,8 @@ public:
         jobProgress->show();
         connect(jobProgress,&QProgressDialog::canceled,this,[this]{stemWorker.request_stop();});
         updateStemControls();
-        stemWorker=std::jthread([this,id=generation,req,backend=engine,root=stemCache](std::stop_token stop){
+        stemWorker=std::jthread([this,id=generation,req,backend=engine,root=stemCache,
+                                 prior=mixer->state](std::stop_token stop) mutable {
             auto progress=[this,id](int percent,QString text){
                 QMetaObject::invokeMethod(this,[this,id,percent,text]{
                     if (id!=generation || !jobProgress || jobProgress->wasCanceled()) return;
@@ -1180,9 +1377,18 @@ public:
             };
             QString error;
             separation::Result result;
-            try { result=separation::render(req,backend,root,stop,progress); }
+            try {
+                result=separation::render(req,backend,root,stop,progress);
+                for (int i : req.roles) {
+                    auto& other=prior.tracks[i+stems::count];
+                    if (!other.media.audio || stop.stop_requested()) continue;
+                    progress(99,"Checking comparison levels…");
+                    prior.tracks[i]={result.outputs[i]};
+                    stems::alignment::matchLevels(prior.tracks[i],other,stop);
+                }
+            }
             catch (const std::exception& e) { error=QString::fromUtf8(e.what()); }
-            QMetaObject::invokeMethod(this,[this,id,req,result,error,stop]{
+            QMetaObject::invokeMethod(this,[this,id,req,result,error,stop,prior]{
                 jobProgress->hide();
                 jobProgress->deleteLater();
                 jobProgress=nullptr;
@@ -1199,7 +1405,16 @@ public:
                     next.tracks[0]={};
                     next.tracks[1]={};
                 }
-                for (int i : req.roles) next.tracks[i]={result.outputs[i]};
+                for (int i : req.roles) {
+                    next.tracks[i]={result.outputs[i]};
+                    next.tracks[i].generated=true;
+                    next.tracks[i+stems::count].solo=false;
+                    if (next.paired(i)) {
+                        next.tracks[i].matchGain=prior.tracks[i].matchGain;
+                        next.tracks[i+stems::count].matchGain=prior.tracks[i+stems::count].matchGain;
+                    }
+                }
+                next.side=0;
                 next.visible=next.active=true;
                 mixer->install(std::move(next),media.video);
                 updateWaveView();
@@ -1228,6 +1443,7 @@ public:
         bool whole=scope==Scope::EntireFile;
         bool apply=effects->isChecked();
         Clip c=clip(apply);
+        if (c.mix) c.mix=mixer->state.mix(false);
         c.loop=false;
         if (whole) {
             c.start=0;
@@ -1253,21 +1469,22 @@ public:
     std::vector<ExportRequest> stemExports(const stems::SaveOptions& options) const {
         std::vector<ExportRequest> jobs;
         auto scope=options.selection ? Scope::Selection : Scope::EntireFile;
-        for (int i=0;i<=stems::count;++i) {
-            bool mix=i==stems::count;
+        for (int row=0;row<=stems::trackCount;++row) {
+            int i=row==stems::trackCount ? row : row/2+(row%2)*stems::count;
+            bool mix=i==stems::trackCount;
             if (mix ? !options.mix : !options.individual[i]) continue;
-            auto job=prepareExport(scope,mix ? QString("Mix") : "stem-"+stems::names[i]);
+            auto job=prepareExport(scope,mix ? QString("Mix") : "stem-"+mixer->state.label(i));
             auto& c=job.clip;
             if (mix) {
                 auto state=mixer->state;
                 state.active=true;
-                c.mix=state.mix();
+                c.mix=state.mix(false);
                 for (const auto& part : *c.mix)
                     c.media.channels=std::max(c.media.channels,part.source.channels);
             } else {
                 const auto& track=mixer->state.tracks[i].media;
                 c.media.channels=track.channels;
-                c.mix=std::make_shared<Mix>(Mix{{track,1.f}});
+                c.mix=std::make_shared<Mix>(Mix{{track,1.f,mixer->state.tracks[i].offsetMs/1000}});
             }
             stems::ExportLimits limits;
             limits.include(media);
@@ -1290,6 +1507,7 @@ public:
     struct StemRecord { QString path; QJsonObject data; };
     StemRecord stemRecord(const stems::SaveOptions& options) const {
         auto snapshot=currentConfiguration();
+        snapshot["mixer"]=mixer->state.exportSettings();
         snapshot["appVersion"]=APP_VERSION;
         snapshot["sourceFile"]=QFileInfo(media.path).fileName();
         snapshot["sourceDurationSeconds"]=media.duration;
@@ -1337,8 +1555,8 @@ public:
         QString path=QFileDialog::getSaveFileName(this,title+"  ·  "+stamp((c.end-c.start)/c.speed),
             suggested,filters.join(";;"));
         if (path.isEmpty()) return;
-        if (config::isConfiguration(path)) {
-            QMessageBox::warning(this,"Reserved filename","Choose a different filename. The -CueSplice.json suffix is reserved for configuration files.");
+        if (config::isConfiguration(path) || sessions::isSession(path)) {
+            QMessageBox::warning(this,"Reserved filename","Choose a different filename. This name is reserved for a configuration or session.");
             return;
         }
         if (path.endsWith(".flac",Qt::CaseInsensitive)) {
@@ -1432,5 +1650,6 @@ int main(int argc,char** argv) {
     if (inspectBorders) return checkLiveBorders(window);
     if (inspectDrill) return checkLiveDrill(window);
     if (args.size()==2) window.load(args[1]);
+    else window.resumeLastSession();
     return app.exec();
 }

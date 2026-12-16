@@ -1,5 +1,7 @@
 #pragma once
 #include "stems.h"
+#include "alignment.h"
+#include <thread>
 #include "rounded.h"
 #include <QtWidgets>
 
@@ -14,7 +16,7 @@ inline int guessRole(QString path) {
     }
     name.replace(QRegularExpression("[^a-z]+")," ");
     const char* patterns[]={"lead guitar|solo guitars?|guitars? lead","rhythm guitars?|guitars? rhythm",
-        "bass","drums","vocals","keys|keyboards?|piano|synth|organ","other( instruments)?","guitars? combined|combined guitars?"};
+        "bass","drums?","vocals?","keys|keyboards?|piano|synth|organ","other( instruments)?","guitars? combined|combined guitars?|guitars?"};
     for (int i=0;i<count;++i)
         if (name.contains(QRegularExpression(QString("\\b(%1)\\b").arg(patterns[i])))) return i;
     return -1;
@@ -26,11 +28,15 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
     auto layout=new QVBoxLayout(&dialog);
     layout->setContentsMargins(20,18,20,18);
     layout->setSpacing(12);
-    auto title=new QLabel("Import aligned stems");
+    auto title=new QLabel("Import stems");
     title->setObjectName("historyTitle");
     layout->addWidget(title);
-    layout->addWidget(new QLabel("Choose full-length WAV, FLAC or MP3 files starting at the same point as the recording.\n"
-                                "Check each assignment before applying. Only assigned instruments play in Active mix."));
+    layout->addWidget(new QLabel("Use full-length WAV, FLAC or MP3 stems. Check the instrument assignments.\n"
+                                "Source B keeps your A tracks and checks timing against them."));
+    auto bank=new QComboBox;
+    bank->addItems({"A · Primary","B · Imported comparison"});
+    bank->setCurrentIndex(next.has(0) ? 1 : 0);
+    layout->addWidget(bank);
     auto choose=new Rounded<QPushButton>("Choose files…");
     layout->addWidget(choose,0,Qt::AlignLeft);
     auto grid=new QGridLayout;
@@ -42,7 +48,7 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
     QString filter="Audio stems (*.wav *.wave *.flac *.mp3)";
     for (int i=0;i<count;++i) {
         grid->addWidget(new QLabel(names[i]),i,0);
-        auto field=fields[i]=new QLineEdit(QDir::toNativeSeparators(next.tracks[i].media.path));
+        auto field=fields[i]=new QLineEdit;
         field->setObjectName("stemPath");
         field->setMinimumWidth(345);
         field->setPlaceholderText("Unassigned");
@@ -58,6 +64,13 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
             fields[i]->setText(QDir::toNativeSeparators(path));
         });
     }
+    auto populate=[&]{
+        int base=bank->currentIndex()*count;
+        for (int i=0;i<count;++i)
+            fields[i]->setText(QDir::toNativeSeparators(next.tracks[base+i].media.path));
+    };
+    QObject::connect(bank,&QComboBox::currentIndexChanged,&dialog,populate);
+    populate();
     QObject::connect(choose,&QPushButton::clicked,&dialog,[&]{
         auto files=QFileDialog::getOpenFileNames(&dialog,"Choose stems",dir,filter);
         QStringList unmatched;
@@ -78,20 +91,55 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
         State updated=next;
         try {
+            int base=bank->currentIndex()*count;
+            QList<int> analyse;
             for (int i=0;i<count;++i) {
                 QString path=QDir::fromNativeSeparators(fields[i]->text().trimmed());
-                auto& t=updated.tracks[i];
+                auto& t=updated.tracks[base+i];
                 if (path.isEmpty()) { t={}; continue; }
                 for (int j=0;j<i;++j) {
-                    if (QFileInfo(path)==QFileInfo(updated.tracks[j].media.path))
+                    if (QFileInfo(path)==QFileInfo(updated.tracks[base+j].media.path))
                         error("The same file cannot be assigned to two instruments.");
                 }
-                if (QFileInfo(path)!=QFileInfo(t.media.path)) t={};
-                t.media=validate(path,source);
+                if (QFileInfo(path)==QFileInfo(t.media.path)) continue;
+                t={};
+                t.media=validate(path,source,true);
+                if (base || std::abs(t.media.duration-source.duration)>0.10 || updated.paired(i))
+                    analyse.append(i);
             }
-            if (updated.tracks[combinedGuitar].media.audio &&
-                (updated.tracks[0].media.audio || updated.tracks[1].media.audio))
+            if (updated.tracks[base+combinedGuitar].media.audio &&
+                (updated.tracks[base].media.audio || updated.tracks[base+1].media.audio))
                 error("Choose combined guitar or separate lead and rhythm files. Clear the conflicting assignment first.");
+            if (!analyse.isEmpty()) {
+                QProgressDialog progress("Checking alignment and levels…","Cancel",0,0,&dialog);
+                progress.setWindowTitle("Compare stems");
+                QString failure;
+                std::jthread worker([&](std::stop_token stop){
+                    try {
+                        for (int i : analyse) {
+                            if (stop.stop_requested()) break;
+                            auto& a=updated.tracks[i];
+                            auto& b=updated.tracks[i+count];
+                            if (!base) alignment::analyse(a,nullptr,source,stop);
+                            if (b.media.audio) alignment::analyse(b,a.media.audio ? &a : nullptr,source,stop);
+                        }
+                    } catch (const std::exception& e) { failure=QString::fromUtf8(e.what()); }
+                    QMetaObject::invokeMethod(&progress,&QDialog::accept,Qt::QueuedConnection);
+                });
+                if (progress.exec()!=QDialog::Accepted) return;
+                worker.join();
+                if (!failure.isEmpty()) error(failure);
+                QStringList uncertain;
+                for (int i : analyse) if (updated.tracks[base+i].uncertain) uncertain<<names[i];
+                if (!uncertain.isEmpty() && QMessageBox::question(&dialog,"Check timing",
+                    "Could not confirm a consistent offset for "+uncertain.join(", ")+
+                    ".\n\nImport at 0 ms and adjust timing in the mixer? No audio will be stretched.",
+                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+            }
+            for (int i=0;i<count;++i) if (updated.paired(i))
+                updated.tracks[i+base].solo=updated.tracks[i+count-base].solo;
+            updated.side=updated.has(0) ? 0 : 1;
+            if (!updated.has(1)) updated.match=false;
             updated.visible=updated.active=updated.size()>0;
             next=std::move(updated);
             dialog.accept();
@@ -107,7 +155,7 @@ inline QString recordName(const Media& media) {
 }
 
 struct SaveOptions {
-    std::array<bool,count> individual{};
+    std::array<bool,trackCount> individual{};
     bool mix=false, selection=false;
     QString folder,extension;
     int mp3Kbps=320;
@@ -119,18 +167,44 @@ inline bool saveDialog(QWidget* parent,const Media& media,const State& state,boo
     auto layout=new QVBoxLayout(&dialog);
     layout->setContentsMargins(20,18,20,18);
     layout->setSpacing(10);
-    layout->addWidget(new QLabel("<b>Individual stems at their original levels</b>"));
-    std::array<QCheckBox*,count> boxes{};
-    for (int i=0;i<count;++i) if (state.tracks[i].media.audio) {
-        boxes[i]=new StemCheckBox(names[i]);
+    auto headingRow=new QHBoxLayout;
+    layout->addLayout(headingRow);
+    headingRow->addWidget(new QLabel("<b>Individual stems at their original levels</b>"),1);
+    std::array<QCheckBox*,trackCount> boxes{};
+    auto choices=new QWidget;
+    auto stack=new QVBoxLayout(choices);
+    stack->setContentsMargins(0,0,0,0);
+    stack->setSpacing(5);
+    for (int row=0;row<trackCount;++row) {
+        int i=row/2+(row%2)*count;
+        if (!state.tracks[i].media.audio) continue;
+        boxes[i]=new StemCheckBox(state.label(i));
         boxes[i]->setChecked(true);
-        layout->addWidget(boxes[i]);
+        stack->addWidget(boxes[i]);
     }
+    for (bool all : {true,false}) {
+        auto button=new Rounded<QPushButton>(all ? "Select all" : "Clear");
+        button->setAutoDefault(false);
+        headingRow->addWidget(button);
+        QObject::connect(button,&QPushButton::clicked,&dialog,[&,all]{
+            for (auto box : boxes) if (box) box->setChecked(all);
+        });
+    }
+    if (state.size()>6) {
+        auto scroll=new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->verticalScrollBar()->setObjectName("historyScroll");
+        scroll->setWidget(choices);
+        scroll->setFixedHeight(162);
+        layout->addWidget(scroll);
+    } else layout->addWidget(choices);
     auto mix=new StemCheckBox("Current mix with solo, mute and levels");
     layout->addWidget(mix);
     auto range=new QComboBox;
     range->addItem("Entire recording");
     if (selection) range->addItem("Selection only");
+    range->setObjectName("exportRange");
     layout->addWidget(range);
     auto format=new QComboBox;
     format->setAccessibleName("Stem file format");
@@ -164,12 +238,12 @@ inline bool saveDialog(QWidget* parent,const Media& media,const State& state,boo
     int previousLimit=-1,previousBits=0;
     auto refresh=[&]{
         out.mix=mix->isChecked();
-        for (int i=0;i<count;++i)
+        for (int i=0;i<trackCount;++i)
             out.individual[i]=boxes[i] && boxes[i]->isChecked();
         out.selection=range->currentIndex()==1;
         ExportLimits limits;
         limits.include(media);
-        for (int i=0;i<count;++i)
+        for (int i=0;i<trackCount;++i)
             if (out.individual[i]) limits.include(state.tracks[i].media);
         if (out.mix) for (const auto& input : *inputs) limits.include(input.source);
         const int maximum=limits.mp3Limit();
