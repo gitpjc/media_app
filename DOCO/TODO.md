@@ -3,7 +3,9 @@
 
 Can use Ctrl+Mouse scroll to Zoom in/out of wave forms (this is already implemented).       
 When you do Zoom in/out you get a nasty flash, I do not see this problem in StemDeck.  
-Also flashes when we scroll onto a new window   
+Also flashes when we scroll onto a new window  
+
+StemDeck does not increase height of waveform just width I think
 
 **Other**  
 
