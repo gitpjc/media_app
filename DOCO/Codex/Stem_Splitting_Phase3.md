@@ -142,3 +142,107 @@ The running app, source implementation, worker, weights, original session and ge
 | HTDemucs 6s weights | `34C22CCB381C6F9FDBF324F04E1E2FE21AAAF293F5DED163A162697FF9A02DDD` |
 
 The backup is local, in the ignored scratch directory on the same disk. Preserve it when cleaning build files. It excludes personal settings, media cache, transient GPU cache, bytecode and superseded executables. Keep the supplied session folder separately. No external backup or publication was performed.
+
+## 17 December 2026 — Local specialist trials
+
+Paul approved two local model evaluations. The original 0.26.0 session and production worker are unchanged. CueSlice 0.26.1, commit `503fa6f`, can open the comparison sessions without installing either model. All experimental code and weights stay under the ignored project directory `scratch/phase3`. Keep these weights out of distribution.
+
+### Listening setup
+
+Open a JSON file in `Sessions/Specialist trials (CueSlice Session)`. **B always plays the new specialist.** A plays the untreated CueSlice stem except in the two files labelled **vs Moises**, where A plays Moises. In those two comparisons both rows are marked Imported. Neither Moises estimates nor manual cleanup edits were used as model input.
+
+The input was the same full-length original FLAC in both runs. Verified SHA-256 `5babff35150df76f2b6fc3c992ef9a6c54e5757272f00e0db33f6fceb3827a1f`. The original contains 11,014,144 stereo frames at 44.1 kHz. Comparison FLACs use 16-bit PCM. The listening adjustment lowers the louder track using whole-song stereo RMS. Measurements below use unadjusted levels. No gate, EQ or manual fades were applied.
+
+### Bass — mixed result
+
+Open `Bass benchmark-CueSlice-session.json` for 01:18.080–01:51.433 and `Bass sustain-CueSlice-session.json` for 01:39.800–01:50.800. The B estimate uses [Meta's d12395a8 checkpoint](https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/d12395a8-e57c48e6.th), the bass component of the [four-source fine-tuned model](https://github.com/facebookresearch/demucs/blob/main/demucs/remote/htdemucs_ft.yaml). Only bass was retained. The remaining components of the ensemble were not run.
+
+The local runner used the existing worker's normalisation, 7.8-second windows, 75% overlap and full precision. A single RTX A2000 run took 31.55 seconds from model load through inference, with 538 MiB peak PyTorch allocation and 770 MiB reserved. The SHA-256 matched Meta's filename prefix. Full digest `e57c48e6b0e38af4f7118d7bd08c49f0a0c0edf7d09143bdd902ea0d237303e6`. The isolated loader used restricted deserialisation with NumPy scalar types explicitly allowed.
+
+| Bass interval | A · HTDemucs 6s | B · FT Bass | Moises |
+|---|---:|---:|---:|
+| 01:18.080–01:51.433 | −19.32 | −19.18 | −19.16 |
+| 01:42.880–01:43.130 | −57.40 | −44.12 | −26.04 |
+| 01:45.580–01:45.830 | −23.80 | −31.35 | −25.06 |
+| 01:48.080–01:48.330 | −26.90 | −25.74 | −22.09 |
+
+All values are stereo dBFS RMS. The specialist retained 13.28 dB more signal in the weak passage at 01:42.880 but still trailed Moises by 18.08 dB. It was weaker than A at 01:45.580. In the listening previews the busy passage sounded slightly steadier, but the sustained notes still broke up and faded too quickly. Keep A as the default.
+
+Across the common length of the two recordings, 6,799 non-overlapping 20 ms windows had Moises bass above −35 dBFS. A was over 12 dB quieter than Moises in 729 of those windows and B in 421. This measures disagreement with a comparator. It cannot distinguish missing bass from excess bleed in that comparator.
+
+### Vocals — candidate for further listening
+
+The [KimberleyJSN Mel-Band RoFormer checkpoint](https://huggingface.co/KimberleyJSN/melbandroformer/blob/main/MelBandRoformer.ckpt) matched the published SHA-256 `87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e`. The restricted loader matched all parameter keys. The trial used the [KimberleyJensen configuration](https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/main/configs/KimberleyJensen/config_vocals_mel_band_roformer_kj.yaml) with a local adaptation of the [inference implementation](https://github.com/ZFTurbo/Music-Source-Separation-Training/blob/main/models/bs_roformer/mel_band_roformer.py). The adapter used NumPy for Slaney filter support, omitted optional runtime type decorators and used [rotary embeddings](https://github.com/lucidrains/rotary-embedding-torch). Inference used float32, one eight-second window at a time, reflected edges and 75% Hann overlap. This differs from the published batch and overlap defaults. The run took 157.45 seconds, with 1,711 MiB peak PyTorch allocation and 2,228 MiB reserved. These are allocator figures, not total GPU memory.
+
+| Vocal interval in the full song | CueSlice | Specialist | Moises |
+|---|---:|---:|---:|
+| 01:18.080–01:51.433 benchmark | −21.61 | −21.58 | −21.71 |
+| 01:44.180–01:44.780 vocal tail | −43.15 | −37.10 | −37.24 |
+| 01:45.480–01:50.680 gap | −56.71 | −93.04 | −79.41 |
+| 01:45.580–01:45.830 first remnant | −48.06 | −98.30 | −82.11 |
+| 01:48.080–01:48.330 second remnant | −45.99 | Digital silence | −92.89 |
+| 00:20.600–00:20.860 pitched remnant | −52.15 | −71.86 | −68.43 |
+| 00:21.050–00:21.340 breath | −56.05 | −53.39 | −54.15 |
+| 00:33.550–00:33.750 transition | −56.81 | −64.77 | −81.98 |
+| 00:33.800–00:33.920 breath | −52.17 | −49.53 | −50.20 |
+| 00:41.760–00:42.150 decay | −50.21 | −62.50 | −71.53 |
+| 00:42.400–00:42.600 breath | −68.03 | −47.95 | −47.48 |
+
+Units are stereo dBFS RMS. The second remnant window contained only zero samples in the encoded 16-bit file. The gap measured 36.33 dB quieter than the untreated CueSlice vocal. In mono listening previews both bleeps disappeared, the phrase ending remained audible, and the breath around 42.5 seconds was clearer. The specialist still left more sound than Moises in two short transitions. A very quiet gap alone does not show that the voice is more faithful.
+
+Across the common length, 5,483 windows had Moises vocals below −70 dBFS. In those windows the number above −55 dBFS fell from 635 to 149. Among 5,756 windows where the reference exceeded −35 dBFS, the count more than 12 dB below it fell from 35 to 8. All window counts use 20 ms stereo RMS with the 48 kHz reference resampled to 44.1 kHz. The reference is an independent estimate, not an isolated studio track.
+
+### Mixing risk and next steps
+
+On the benchmark selection, subtracting the four-stem unity sum from the original yielded −36.78 dBFS for the current separator, −31.09 with just the bass replaced, −31.63 with just vocals replaced and −29.18 with both replaced. Pre-limiter peaks were 1.005, 1.020, 1.066 and 1.081 respectively. These are offline sums. Neither individual specialist file clipped. Mixing independent estimates can duplicate or omit material. Keep both candidates separate from production. Test vocals on more songs and evaluate the backing track with vocals muted before considering integration.
+
+### Paul's listening decision
+
+Paul listened to all nine comparisons and heard an improvement. No numerical scores were assigned.
+
+- **Vocals — retain Mel-Band RoFormer unchanged for now.** Paul found it very close to Moises AI on this recording. Further vocal tuning is on hold. Check how the backing track sounds with vocals muted before any production integration.
+- **Bass — keep looking.** Paul found HTDemucs4 FT Bass less clear and less well defined than Moises AI. He still heard distortion and artifacts absent from the Moises comparison. Keep the specialist as a comparison point and leave the production bass model unchanged.
+
+**Resume with bass.** Reuse Bass benchmark, Bass sustain and Bass vs Moises. Listen for clear note attacks in the busy section and smooth, complete note tails in the exposed passage. Rate distortion and bleed separately. A quieter gap is insufficient if a note breaks up or disappears.
+
+All nine JSON files passed CueSlice's session reader, SHA-256 verification and both sides of loop decoding. Keep this folder together. The separate original session is unchanged.
+
+Local runners and logs are in `scratch/phase3` (`bass.py`, `vocal.py`, `compare.py`, `reference.py`). The specialist FLAC SHA-256 prefixes are `fc08ccbf5b70` for bass and `567af06f9337` for voice. The baseline worker digest still matches the rollback record. This evaluation did not replace the current app, modify its cache or distribute any weights.
+
+### Bass round 2 — 17 December 2026
+
+Open a JSON from `Sessions/Bass round 2 (CueSlice Session)` in CueSlice 0.26.1 via **File → Open session…**. Keep the folder together. A is the named comparator and B always plays SC-Former Small. Both external tracks can appear as Imported. The sessions use the original full-length `07 - Time On My Hands.flac`, matched whole-track RMS over the common duration, zero offset and normal speed and pitch. All six passed file hash checks, session loading and loop decoding on both sides.
+
+| A | Benchmark 01:18.080–01:51.433 | Sustain 01:39.800–01:50.800 |
+| --- | --- | --- |
+| CueSlice HTDemucs 6s | Benchmark CueSlice vs SC-Former-CueSlice-session.json | Sustain CueSlice vs SC-Former-CueSlice-session.json |
+| HTDemucs4 FT Bass | Benchmark FT vs SC-Former-CueSlice-session.json | Sustain FT vs SC-Former-CueSlice-session.json |
+| Moises | Benchmark Moises vs SC-Former-CueSlice-session.json | Sustain Moises vs SC-Former-CueSlice-session.json |
+
+In short mono listening checks, SC-Former carried the low note through 01:42.880 much more smoothly than FT. Moises still sounded more even through the decay and more distinct on the attacks around 01:21–01:25.
+
+#### Listening follow-up and regression tests
+
+Paul found the full selection close overall. Moises sounded slightly louder and clearer with better note definition. SC-Former sounded muddier. Both reported problems were audible in a repeat listening check. These figures use the benchmark session's playback gains (Moises 0.911505, SC-Former 1.0) and stereo RMS in dBFS. The full selection averaged −19.97 and −20.05 respectively.
+
+| Range | Moises | SC-Former | Observation |
+| --- | ---: | ---: | --- |
+| 01:29.459–01:30.696 | −19.21 | −19.70 | Brief dip of 4.05 dB at 01:29.559–01:29.659. The 223 Hz harmonic is also about 4 dB weaker across the passage. |
+| 01:34.989–01:35.453 | −19.79 | −36.04 | Note nearly lost. The deficit reaches 21.61 dB over 01:35.089–01:35.289. |
+| 01:37.780–01:38.100 | −19.92 | −35.53 | Additional audible dropout. |
+| 01:39.160–01:39.490 | −21.39 | −36.51 | Additional audible dropout. |
+
+The raw SC-Former output and decoded FLAC agreed within half a 16-bit step from 01:28 to 01:37. The loss precedes encoding and playback. Both Demucs versions retained the note at 01:34.989. Test FT as a fallback for missing notes while protecting the SC-Former sustain at 01:42.880. Recheck bleed and the backing mix before adopting any change.
+
+| Bass file | 01:42.880–01:43.130 | 01:45.580–01:45.830 | 01:48.080–01:48.330 | Weak active windows | Louder quiet windows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CueSlice-Bass.flac | −57.40 | −23.80 | −26.90 | 729 | 7 |
+| HTDemucs4 FT Bass.flac | −44.12 | −31.35 | −25.74 | 421 | 1 |
+| SC-Former Bass.flac | −27.18 | −24.72 | −21.88 | 408 | 6 |
+| Imported-Bass.flac (Moises) | −26.04 | −25.06 | −22.09 | — | — |
+
+Levels are stereo RMS in dBFS before matching. Of 6,799 common 20 ms windows with Moises above −35 dBFS, weak windows fall more than 12 dB below Moises. Of 3,266 with Moises below −70 dBFS, louder windows exceed −55 dBFS. These measure disagreement only. Neither count establishes distortion or bleed. Five active alignment checks were within three samples at 44.1 kHz.
+
+**Keep experimental.** Replacing bass alone on the benchmark raised the four-stem reconstruction residual from −36.78 to −27.48 dBFS and the unity-sum peak from 1.005 to 1.027 before limiting. The solo file did not clip. Check the bass-muted backing and additional songs before considering integration. The existing separator, vocal trial and previous sessions remain unchanged.
+
+Local run with [ZFTurbo SC-Former Small v1.0.24](https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24) trained on MUSDB18HQ and MoisesDB. Runner `scratch/phase3/scformer/run.py` used bass only, float32 inference, reflected edges, eight-second windows, 75% Hann overlap and batch size one. No gate or EQ. RTX A2000 inference took 26.94 seconds with peak allocated PyTorch memory of 379 MiB. The 16-bit stereo FLAC retains all 11,014,144 frames. Checkpoint SHA-256 begins `34e1d65708d7` and output SHA-256 begins `b37a76683ee5`. Weights remain local.

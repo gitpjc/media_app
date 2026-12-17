@@ -1,12 +1,19 @@
 
-When we save stems create a JSON file detailing the current app settings used when the stem files where saved the file name should be something like: 
+**Bugs**   
 
-filename-stem.json
+Can use Ctrl+Mouse scroll to Zoom in/out of wave forms (this is already implemented).       
+When you do Zoom in/out you get a nasty flash, I do not see this problem in StemDeck.  
+Also flashes when we scroll onto a new window   
 
-it should include the information we included in the config file + the name of all the stems files that where generated and whether it represent a full file or just a selction of the file it should also include the date and time these files where created in my local time
+**Other**  
 
+Put Mute and solo buttons in same column to reduce section width.  
+Provide button to show/hide control section on left like StemDeck does so we can we can have more room to look at waveforms image.    
 
+StemDeck Bass does not sound very good CueSLice sounds a bit better I think beside the dropouts and attenuated parts.   
+StemDeck allows you to change Pitch(key) of individual stems which is nice although it looks like it only spports semitones not cents. 
 
+-------------------
 Create Inno Setup script with uninstaller option.   
 
 WASAPI shared - do I get to change this nywhere, else what is the point of shown it on the screen. 
@@ -16,6 +23,12 @@ Anything else I can think of adding or refining?
 Do you understand what I want. 
 
 **DONE**  
+
+When we save stems create a JSON file detailing the current app settings used when the stem files where saved the file name should be something like: 
+
+filename-stem.json
+
+it should include the information we included in the config file + the name of all the stems files that where generated and whether it represent a full file or just a selction of the file it should also include the date and time these files where created in my local time
 
 I'm thinking of adding the ability to create a stem spilt of specific instruments in the audio file so I can choose to drill and or listen to the audio or a specific stem split instrument stem. Optionlly I would also like to have the abilty to save specific instrument stems to files.
 

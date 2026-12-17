@@ -3,7 +3,7 @@
     "version": "0.26.1",
     "changedAt": "2026-12-16T22:40:00+11:00",
     "summary": "Copy selection times to the clipboard.",
-    "details": "Copy range beside Clear Selection copies both times with millisecond precision. The button is available whenever a timeline range is selected. Phase 3 notes include listening results for three vocal cleanup experiments."
+    "details": "Copy range beside Clear Selection copies both times with millisecond precision. The button is available whenever a timeline range is selected. Phase 3 listening notes retain the vocal candidate and document six SC-Former bass comparisons, including note dropouts, sustain and mix checks. The production separator is unchanged."
   },
   {
     "version": "0.26.0",
