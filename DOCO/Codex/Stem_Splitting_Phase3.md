@@ -246,3 +246,175 @@ Levels are stereo RMS in dBFS before matching. Of 6,799 common 20 ms windows wit
 **Keep experimental.** Replacing bass alone on the benchmark raised the four-stem reconstruction residual from −36.78 to −27.48 dBFS and the unity-sum peak from 1.005 to 1.027 before limiting. The solo file did not clip. Check the bass-muted backing and additional songs before considering integration. The existing separator, vocal trial and previous sessions remain unchanged.
 
 Local run with [ZFTurbo SC-Former Small v1.0.24](https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.24) trained on MUSDB18HQ and MoisesDB. Runner `scratch/phase3/scformer/run.py` used bass only, float32 inference, reflected edges, eight-second windows, 75% Hann overlap and batch size one. No gate or EQ. RTX A2000 inference took 26.94 seconds with peak allocated PyTorch memory of 379 MiB. The 16-bit stereo FLAC retains all 11,014,144 frames. Checkpoint SHA-256 begins `34e1d65708d7` and output SHA-256 begins `b37a76683ee5`. Weights remain local.
+
+### StemDeck listening comparison — Time On My Hands
+
+The three supplied files in `Sessions/StemDeck_Stems` share the prefix `07_Time_On_My_Hands_StemDeck_` and end in `bass.mp3`, `drums.mp3` and `vocals.mp3`. Each decoded to 11,014,144 stereo frames at 44.1 kHz. Correlation checks supported zero timing offset. The 128 kbps MP3 exports limit comparisons of subtle texture against FLAC. StemDeck version, model choices and processing settings are unknown.
+
+Five portable CueSlice 0.26.1 comparisons are in `Sessions/StemDeck comparisons (CueSlice Session)`. A is the comparator named in the JSON filename and B is StemDeck. The four benchmark sessions loop 01:18.080–01:51.433. Bass Notes loops 01:28.900–01:44.800. Each passed session loading, file hash checks and decoding of both sides. Playback gains match RMS over the common duration. Listening used short mono excerpts. The table uses original stereo RMS in dBFS before matching, so Moises differs from the gain-adjusted table above.
+
+| Bass passage | Moises | StemDeck | SC-Former | HTDemucs4 FT |
+| --- | ---: | ---: | ---: | ---: |
+| 01:29.459–01:30.696 | −18.41 | −20.94 | −19.70 | −18.02 |
+| 01:34.989–01:35.453 | −18.99 | −21.80 | −36.04 | −19.02 |
+| 01:37.780–01:38.100 | −19.12 | −19.17 | −35.53 | −17.69 |
+| 01:39.160–01:39.490 | −20.58 | −34.30 | −36.51 | −18.20 |
+| 01:40.180–01:40.600 | −28.70 | −58.63 | −30.43 | −27.60 |
+| 01:42.980–01:43.380 | −28.29 | −70.78 | −32.33 | −41.07 |
+
+StemDeck preserved two notes SC-Former lost but sounded rougher and cut off the last two sustained notes. Of 6,799 active Moises bass windows, 725 were over 12 dB quieter in StemDeck, 729 in CueSlice, 421 in FT and 408 in SC-Former. Similar counts cannot identify the model. Prioritise testing FT for selective recovery while protecting SC-Former's sustain. Check for bleed before accepting louder estimates.
+
+StemDeck vocals sounded close to Moises around 01:22 and avoided the two obvious CueSlice noises near 01:45.572 and 01:48.137. Across 5,483 quiet Moises windows, 325 exceeded −55 dBFS in StemDeck versus 149 for Mel-Band and 635 for CueSlice. Keep Mel-Band as the vocal candidate. Drums sounded close in the two excerpts around 01:22 and 01:35.5, with slightly brighter cymbals in StemDeck. No clear drum winner. All counts use the earlier 20 ms criteria and measure disagreement with Moises only.
+
+### Bass round 3 — 21 December 2026
+
+**StemDeck update.** Paul regenerated the same recording in v0.22.5 with WAV storage and reported selecting Best (two shifted passes). The settings show six-stem HTDemucs for bass, guitar and drums and Kim Mel-Band RoFormer for vocals. The new 44.1 kHz stereo WAVs differ from the previous MP3 exports. The earlier bass, drums and vocal WAVs matched the decoded MP3s sample for sample. Weak bass windows fell from 725 to 667. Storage and separation settings changed together, so their individual contributions are unknown.
+
+**Test material.** Same full original FLAC, CueSlice 0.26.1, unchanged production separator. Reused the verified unshifted float outputs as pass one. For each model, prepend reflected audio of 11,381, 5,227, 18,041, 2,873, 14,213, 8,309 and 21,187 stereo frames respectively, run inference and remove the prepend. Average the first 2, 4 or 8 aligned estimates per model in float32 before FLAC encoding. Fixed offsets make this a repeatable test of shift averaging. Moises and StemDeck are listening and measurement references only. No timestamps or reference audio drive the hybrid.
+
+**Three combinations tested.** A simple average gave 262 weak windows with one pass per model. A full-band crossfade moves from SC-Former to FT as FT becomes 2–10 dB stronger. It restored notes but sometimes added a rough edge. The selective hybrid keeps SC-Former and blends in strong FT frequency components below 500 Hz when FT leads by 1–8 dB. Both use 10 ms energy steps with a smoothed envelope and reduce intervention in quiet passages. The selective blend uses 4,096-sample Hann windows, 512-sample hops and the same weights for both stereo channels.
+
+| Passes per model | FT | SC-Former | Full-band blend | Selective blend |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 421 | 408 | 170 | 158 |
+| 2 | 421 | 400 | 170 | 159 |
+| 4 | 425 | 391 | 169 | 157 |
+| 8 | 423 | 388 | 171 | 158 |
+
+Counts use the same 6,799 active Moises windows and 12 dB deficit threshold before matching. Adjacent windows can belong to one note. These figures measure agreement with Moises and do not establish isolation quality.
+
+**Listening candidate — four passes per model.** At 01:34.989, 01:37.780 and 01:39.160 the SC-Former deficits of 16.2, 15.6 and 15.1 dB became surpluses of 0.1, 1.6 and 2.0 dB after level matching. The recovered notes sound more continuous. At 01:29.459 the average is close but the attack still sounds softer than Moises. The tail at 01:42.980 remains about 3.5 dB down. The later phrase around 03:29.580 also improves. Outside the benchmark the count fell from 291 to 113 weak windows on this recording.
+
+**Trade-offs.** Active windows exceeding Moises by over 6 dB rose from 19 to 36 versus unshifted SC-Former. Check for extra sound near 02:24.600. Six quiet windows exceeded −55 dBFS for both versions. On the benchmark, combining the new bass with CueSlice's existing guitar, drums and vocals gave a −28.74 dBFS residual and a 1.027 peak before limiting, versus −36.78 dBFS and 1.005 for production. No individual candidate clipped. The summed mix needs headroom and a separate check for overlap. Test more songs before changing the app.
+
+**Reproduction.** Local runners, outputs and measurements are under `scratch/phase3/round3`. The portable listening set is `Sessions/Bass round 3 (CueSlice Session)`. Keep all its files together. A and B follow the order in the session name. Sessions 01–06 put the four-pass selective hybrid on B. Session 07 compares blending methods. Sessions 08–09 compare hybrid pass counts and 10–15 compare each individual separator with its one-pass result. Playback uses matched common-duration RMS, no offsets and the original speed and pitch.
+
+All 15 sessions passed CueSlice's session reader, hash checks and both sides of loop decoding. Individual FLACs were compared with the floating point estimates within half a 16-bit step. The seven new passes took 212 seconds for FT and 204 seconds for SC-Former. Peak PyTorch allocations were 538 and 379 MiB respectively on the RTX A2000. The small variation between pass counts does not establish an advantage for four passes across songs. One pass per model remains worth comparing.
+
+#### Paul's round 3 listening feedback
+
+Name both sources in every listening comparison. Here B is the four-pass selective hybrid (SC-Former Small with HTDemucs4 FT Bass recovery).
+
+| Session | A | B | Listening decision |
+| --- | --- | --- | --- |
+| 01 | Moises AI | Four-pass hybrid | Paul preferred Moises overall. |
+| 02 | SC-Former Small | Four-pass hybrid | Hybrid retained missing notes better. |
+| 03 | StemDeck Best (HTDemucs 6s) | Four-pass hybrid | Hybrid had noticeably less distortion. |
+| 04 | SC-Former Small | Four-pass hybrid | Paul heard the recovered note near 03:29.580. |
+| 05 | Moises AI | Four-pass hybrid | No audible bleed reported in either. Moises notes sounded more defined and a little louder. |
+| 06 | HTDemucs4 FT Bass | Four-pass hybrid | Paul preferred FT for note definition and the sliding sounds following the last three attacks. |
+
+**05 — Moises AI vs four-pass hybrid.** The flagged gap is 02:24.620–02:24.760, just before the next attack. With session gains the stereo RMS is −47.93 dBFS for Moises and −35.16 for the hybrid. The shared 190–202 Hz content with the imported guitar warrants checking, but no distinct instrument was identifiable by ear. Classify this as a level difference with unconfirmed bleed. Over the whole six-second loop the hybrid averages 0.41 dB higher. Average level does not measure how clearly an attack stands out.
+
+**06 — HTDemucs4 FT Bass vs four-pass hybrid.** Recheck 01:43.000–01:43.450, 01:45.700–01:46.150 and 01:48.400–01:48.850. The higher trailing sound is much weaker in the hybrid, especially after the first attack. Both Moises bass and guitar contain energy near 300 Hz here. Evaluate the movement and decay by ear alongside the original mix before deciding which harmonics to restore. Preserve the lower sustain and the recovered notes in sessions 02 and 04.
+
+### Bass round 4 — 21 December 2026
+
+Paul specifically replayed 02:24.620–02:24.760 in Moises AI vs the round 3 selective hybrid and heard no bleed. Treat the level difference alone as inconclusive. No change targeted this gap.
+
+Both new candidates use the single HTDemucs4 FT Bass pass Paul preferred in session 06 and the four-pass SC-Former Small average. These are full-song experiments on the original Time On My Hands recording. Neither uses reference audio or manually chosen timestamps to produce the separation. The FT pass count also changed from the round 3 hybrid, so listening differences include both changes.
+
+- **FT primary** keeps HTDemucs4 FT Bass as the base, borrowing strong low frequencies below 360 Hz from SC-Former Small where FT drops away. Very weak isolated FT components are gently reduced.
+- **SC harmonic** keeps SC-Former Small as the base, borrowing strong HTDemucs4 FT Bass components up to 950 Hz independently of the overall note level. This lets higher partials through even while the low note is strong. The method does not identify an instrument from pitch alone.
+
+Both use shared stereo weights, a 4,096-sample Hann window and a 512-sample hop, with no gain boost or peak limiting. The two full-length 44.1 kHz stereo FLAC files were checked against their floating point estimates to half a 16-bit step.
+
+| Bass estimate | Weak windows | Weak outside benchmark | Over 6 dB louder in active windows | Quiet-window excess | Mix residual dBFS | Mix peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Round 3 selective hybrid | 157 | 113 | 36 | 6 | −28.74 | 1.027 |
+| FT primary | 144 | 107 | 53 | 4 | −30.90 | 1.078 |
+| SC harmonic | 131 | 94 | 48 | 6 | −29.74 | 1.052 |
+
+Same thresholds and unity mix as round 3. Individual peaks were 0.535 and 0.552. Both mixes would need headroom. Fewer weak windows came with more loud ones. Around 03:34.300–03:34.500 both estimates exceed Moises by roughly 7 dB. Check sessions 09 and 10 before accepting that trade-off.
+
+**Listening.** FT primary preserves the clearest slide detail but sounds rougher in the busy passage. SC harmonic sounds smoother and retains the recovered notes around 01:35, 01:38, 01:39 and 03:29.6. Both recover the first slide most clearly. The strongest 285–315 Hz component at 01:43.000–01:43.450 rises about 20 dB versus round 3 after whole-song matching. FT primary stays within 0.3 dB of the single FT estimate in that band for all three slide windows. This measures one component, not the origin or quality of the entire sound. Moises still has stronger definition.
+
+Open the ten verified sessions in `Sessions/Bass round 4 (CueSlice Session)` using CueSlice 0.26.1. Names list A first and B second. Start with 01 (FT primary vs SC harmonic, slides), 06 (FT primary vs SC harmonic, note recovery) and 02 (Moises AI vs SC harmonic, full benchmark). All ten passed the session reader, file hashes and decoding on both sides. The local runners are in `scratch/phase3/round4`. CueSlice and earlier sessions remain unchanged.
+
+#### Paul's round 4 decisions and follow-up listening
+
+| Session | A | B | Paul's feedback |
+| --- | --- | --- | --- |
+| 01 | FT Primary | SC Harmonic | A sustained notes longer. |
+| 02 | Moises AI | SC Harmonic | A sounded clearer and more defined. |
+| 03 | Moises AI | FT Primary | B had artifacts or bleed at 01:35.375–01:40.402, absent in Moises and SC Harmonic to Paul's ear. |
+| 04 | Round 3 hybrid | SC Harmonic | B recovered audible harmonics. |
+| 05 | HTDemucs4 FT Bass | FT Primary | B preserved the slides. |
+| 06 | FT Primary | SC Harmonic | No obvious missing notes. B sounded slightly better with less bleed. |
+| 07 | FT Primary | SC Harmonic | B sounded better with less bleed. |
+| 08 | Round 3 hybrid | FT Primary | B sustained notes better. |
+| 09 | Moises AI | SC Harmonic | A sounded clearer, louder and less bassy. Distortion or background noise in B at 03:33.839–03:34.789. |
+| 10 | Moises AI | FT Primary | A had clearer, better defined notes. Distortion or background noise in B at 03:32.814–03:35.357. |
+
+In 03 the rough texture is also audible in HTDemucs4 FT Bass alone. FT Primary retains most of its upper-frequency content. No individual leaking instrument was established for this passage.
+
+In 09 and 10, inspect 03:34.300–03:34.500. After whole-song level matching, FT Primary and SC Harmonic averaged 6.0 and 6.4 dB above Moises bass respectively in these 200 ms. A Hann-windowed 168 Hz measurement before matching gave −16.4/−15.8 dBFS peak amplitude (left/right) in both hybrids and single-pass FT. Moises guitar measured −16.5/−15.7 with phase within 3 degrees of both candidates. Moises bass measured −44.3/−44.0 and four-pass SC-Former −44.0/−43.1. The original mix contains this tone. The evidence suggests FT assigns a possible guitar component to bass, and SC Harmonic imports it. The frequency also fits a harmonic of 56 Hz. Instrument ownership remains uncertain without isolated studio tracks. Neither candidate clips digitally.
+
+Prioritise SC Harmonic for busy passages. CueSlice's own guitar estimate has only −37.9/−34.5 dBFS at 168 Hz here, so it is a weak guide. Test whether tracking the movement of adjacent harmonics before borrowing FT components reduces the shared tone without losing slides or recovered notes. Avoid a fixed frequency cut. Keep Moises for evaluation only.
+
+### Bass round 5 — tracking note movement and improving definition
+
+Both experiments use the same full-song HTDemucs4 FT Bass single pass and SC-Former Small four-pass average as round 4. No Moises audio, fixed song timestamps or frequency notch enters the separator. The reference is used for evaluation only.
+
+**SC Guided** scores potential pitches from 38 to 160 Hz using pairs of FT peaks an octave apart, averaged across five frames. Where a pair is convincing, it limits borrowing of lower FT peaks away from that harmonic series. It also preserves prominent upper tails that the earlier version missed. This is a local pitch estimate and can misidentify intervals when instruments overlap.
+
+**SC Clarity** adds a gentle reduction below 120 Hz and lifts upper harmonics when they are weak. The lift tapers off when those frequencies already occupy a large share of the note. An earlier trial with more boost produced 61 loud windows and was set aside. Neither approach can reliably restore missing detail through EQ alone.
+
+| Bass estimate | Weak windows | Loud windows | Quiet-window excess | Mix residual dBFS | Mix peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Round 4 SC Harmonic | 131 | 48 | 6 | −29.74 | 1.052 |
+| SC Guided | 129 | 38 | 5 | −29.45 | 1.051 |
+| SC Clarity | 126 | 37 | 5 | −29.36 | 1.051 |
+
+Same round 4 criteria. These measure differences from Moises, not counts of wrong notes. Both individual FLACs passed length and half-step sample checks without clipping. The four-stem remix still needs headroom. The slightly larger reconstruction residual and limited test material warrant keeping these experiments outside the app.
+
+At 03:34.300–03:34.500 the 168 Hz component dropped from −16.4/−15.8 to −40.2/−39.3 dBFS (left/right) in both candidates. Moises bass measured −44.3/−44.0. The note still sounds less distinct than Moises. The previously lost notes around 01:35, 01:38, 01:39 and 03:29.6 remain audible. SC Clarity retains the upper slide sounds, with the first two stronger near 300 Hz than in SC Harmonic. A hollow, overemphasised sound around 00:49.7 remains a concern.
+
+**Why Moises may sound clearer.** Over the first 249.2 seconds, the 350–1,500 Hz share of 30–6,000 Hz energy was −19.6 dB for Moises bass, −22.8 for SC Harmonic, −22.7 for SC Guided and −21.5 for SC Clarity (100 ms Hann windows, stereo power). The greater presence of upper partials coincides with fewer competing sounds in the flagged passage. This comparison cannot establish instrument ownership or how Moises achieved its sound. [Music AI research](https://music.ai/research/) describes bleed research and listening evaluations. It does not identify the exact inference pipeline used for this export.
+
+All nine session JSONs under `Sessions/Bass round 5 (CueSlice Session)` passed loading, file hashes and two-sided loop decoding. File names list A then B. Start with 01 SC Harmonic vs SC Clarity, 02 Moises AI vs SC Clarity, 04 FT Primary vs SC Clarity and 08 Moises AI vs SC Clarity. Local scripts in `scratch/phase3/round5` include `refined.py` for the two listening candidates, `check.py` for measurements and `sessions.py` for packaging. CueSlice 0.26.1 and previous rounds remain intact.
+
+#### Paul's round 5 listening decisions
+
+| Session | A | B | Paul's feedback |
+| --- | --- | --- | --- |
+| 01 | SC Harmonic | SC Clarity | No noticeable difference. |
+| 02 | Moises AI | SC Clarity | Reasonably close. B partly cuts out at 01:37.966–01:39.783. |
+| 03 | SC Guided | SC Clarity | Little or no audible difference. |
+| 04 | FT Primary | SC Clarity | Preferred A. |
+| 05 | FT Primary | SC Clarity | Preferred A. B sounded muffled. Possible bleed or artifacts at 01:38.281–01:38.655 and 01:39.505–01:39.757. |
+| 06 | Moises AI | SC Clarity | Unwanted sound still present only in B at 03:33.839–03:34.789. |
+| 07 | SC Harmonic | SC Clarity | No obvious recovered note. Level dips in B at 03:29.293–03:30.148. |
+| 08 | Moises AI | SC Clarity | Audible and visible artifact in B at 00:49.526–00:49.836. |
+| 09 | Moises AI | SC Guided | A clearer and less bassy. Most obvious artifact in B at 01:38.082–01:38.623. |
+
+![Moises AI and SC Clarity waveforms at five flagged passages](Bass_Round5_Waveforms.png)
+
+The plots use decoded stereo samples, matched to −21 dBFS whole-track RMS per file. Each column spans 35 frames and shows both channels' extrema. The labels compare stereo RMS over the highlighted 80 ms starting at the exact displayed time. Moises is an independent estimate.
+
+- **00:49.755** — SC Clarity is 6.6 dB louder. Around 00:49.730–00:49.846 a strong 168 Hz tone is present in HTDemucs4 FT Bass, SC Clarity and Moises guitar. This suggests possible crossover. The source instrument is uncertain.
+- **01:38.440** — SC Clarity is 2.9 dB quieter. SC Guided has a similar dip. Around 01:38.390 the components near 100 and 300 Hz weaken more than the low tone near 58 Hz. At 01:39.510 SC Clarity is 1.5 dB louder, with a different harmonic balance. No distinct leaking instrument confirmed.
+- **03:30.011** — SC Clarity is 8.0 dB quieter. SC Harmonic and the original FT estimate also fade here. The complete 03:29.293–03:30.148 passage averages only 0.2 dB below Moises in SC Clarity. The short drop is easy to miss in that average.
+- **03:34.700** — SC Clarity is 5.9 dB quieter. Reducing 168 Hz earlier in the phrase did not resolve the listener's concern.
+
+Treat clear note attacks, continuity through transitions and audible artifacts as separate checks. Retain FT Primary for comparison. The aggregate counts alone do not justify adopting SC Clarity.
+
+#### Round 5 spectrogram investigation
+
+[Open the offline spectrogram viewer](Bass_Round5_Explorer.html) to compare the seven bass estimates, Moises guitar and drums, and the original mix. Choose a passage and two sources. Move the pointer over a plot for a synchronised reading. The viewer contains spectral measurements only.
+
+![Moises AI bass and SC Clarity spectrograms](Bass_Round5_Spectrograms.png)
+
+The white boxes cover the 80 ms intervals used in the waveform chart. Rows are numbered by passage, independently of session numbers. The table reports SC Clarity minus Moises bass at selected frequencies. Values are differences in local spectral power, so they can be larger than the difference in overall volume.
+
+| Centre | Observation | Interpretation |
+| --- | --- | --- |
+| 00:49.795 | +36.4 dB near 170 Hz | The tone near 168 Hz is strong in FT and Moises guitar, faint in SC-Former Small and Moises bass. Possible guitar pickup from FT. |
+| 01:38.480 | −0.4 dB at 60 Hz, −7.5 dB at 300 Hz | The low tone continues while an upper component fades. |
+| 01:39.550 | +1.8 dB at 110 Hz, −8.8 dB at 225 Hz and −9.1 dB at 335 Hz | The waveform is louder overall, yet weaker upper tones can make the note sound muffled. |
+| 03:30.051 | −6.2 dB at 110 Hz and −15.2 dB at 225 Hz | Both underlying separators lose energy here. At 225 Hz, FT measures −41.2 dBFS and SC-Former Small −67.4 dBFS against −25.4 dBFS for Moises bass. |
+| 03:34.740 | −6.5 dB at 180 Hz and −5.9 dB at 365 Hz | The rising tones weaken during the slide. The earlier reduction in the 168 Hz component does not address this later loss. |
+
+**Method.** Stereo audio at 44.1 kHz. Each bass file is matched to −21 dBFS whole-track RMS. The original mix, guitar and drums retain their recorded levels. Each one-second view samples 100 ms Hann windows every 5 ms, zero-padded to 8,820 points. A 5 Hz grid interpolates the spectrum. Adjacent bins and frames are correlated. Each channel's magnitude is scaled by twice the inverse window sum, then power is averaged across channels. The chart uses a common −68 to −12 dBFS scale. The table averages linear power over 17 frame centres spanning 80 ms. The viewer shows individual frames at 0.5 dB increments. Different window lengths, gains and averaging explain differences from the earlier peak readings. Moises is a comparison source and cannot establish the true instrument in an overlapping frequency band.
+
+**Decision.** Review unwanted borrowed tones and early note decay separately. Test any change against both the 00:49.795 pickup and the 03:30.051 fade. A fixed cut around 168 Hz risks losing genuine bass content. At 03:30.051 neither existing estimate fully preserves the upper tone, making this a useful passage for evaluating another separator. No production settings or audio changed.
