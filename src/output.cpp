@@ -1,4 +1,5 @@
 #include "media.h"
+#include "loopedges.h"
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -251,10 +252,18 @@ void play(const Clip& c, std::stop_token stop, std::atomic<double>& time,
             }
         };
         if (!cache.empty()) send(cache.data(),int(cache.size()/2));
-        else audioBlocks(part,device.rate,2,decode.get_token(),[&](const float* p,int n){
-            if (cacheLoop) cache.insert(cache.end(),p,p+2*n);
-            send(p,n);
-        });
+        else if (!c.loop && !drill) audioBlocks(part,device.rate,2,decode.get_token(),send);
+        else {
+            LoopEdges edges(part.start==c.start);
+            auto deliver = [&](const float* p,int n) {
+                if (cacheLoop) cache.insert(cache.end(),p,p+2*n);
+                send(p,n);
+            };
+            audioBlocks(part,device.rate,2,decode.get_token(),[&](const float* p,int n){
+                edges.push(p,n,deliver);
+            });
+            if (!decode.stop_requested()) edges.finish(deliver);
+        }
         if (stop.stop_requested()) return;
         if (device.written==first) throw std::runtime_error("No audio in this selection.");
         if (decode.stop_requested()) {

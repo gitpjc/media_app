@@ -1,9 +1,15 @@
 [
   {
+    "version": "0.26.2",
+    "changedAt": "2026-12-22T18:49:00+11:00",
+    "summary": "Reduce clicks when loops and drills repeat.",
+    "details": "Smooth the first and last 2 ms of repeated playback while keeping the selection, repeat length and exported audio unchanged. Round 9 research records listening results for slide recovery and guitar overlap, including the higher ringing tone near 1:43. Round 10 documents five offline slide comparisons, listening feedback and measurements of the remaining ringing at 1:45 and 3:38. Round 11 documents five offline comparisons and close-ups of the rising bass sound at 1:45 and 3:37. Round 12 records listening feedback and checks the timing and strength of the ringing tones."
+  },
+  {
     "version": "0.26.1",
     "changedAt": "2026-12-16T22:40:00+11:00",
     "summary": "Copy selection times to the clipboard.",
-    "details": "Copy range beside Clear Selection copies both times with millisecond precision. The button is available whenever a timeline range is selected. Round 7 research notes include SCNet Small resource measurements, seven listening results, a spectrogram viewer and waveform comparisons of four bass slides. Round 8 adds offline bass tests with difference tracks, waveform and spectrogram comparisons. The production separator is unchanged."
+    "details": "Copy range beside Clear Selection copies both times with millisecond precision. The button is available whenever a timeline range is selected. Round 7 research notes include SCNet Small resource measurements, seven listening results, a spectrogram viewer and waveform comparisons of four bass slides. Round 8 adds offline bass tests with difference tracks, waveform and spectrogram comparisons, listening feedback and follow-up checks for a loop click, possible bleed and a fading slide. The production separator is unchanged."
   },
   {
     "version": "0.26.0",

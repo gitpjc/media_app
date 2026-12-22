@@ -1,4 +1,5 @@
 #include "media.h"
+#include "loopedges.h"
 #include <QDataStream>
 #include <QTemporaryDir>
 #include <QFile>
@@ -71,7 +72,39 @@ static std::pair<double,double> analyse(const Signal& samples,int rate,double ta
     return {1200*std::log2(hz/target),10*std::log10(std::max(1e-15,1-fitted/xx))};
 }
 
+static bool checkLoopEdges() {
+    for (int frames : {1, 48, 335, 336, 480, 4097, 177600, 240001}) {
+        Signal original(2 * frames);
+        for (int i=0; i<frames; ++i) {
+            original[2*i] = 0.2f + 0.05f * std::sin(i * 0.01f);
+            original[2*i+1] = -original[2*i];
+        }
+        for (bool fadeIn : {true, false}) {
+            Signal reference;
+            for (int block : {240, 37, 8192}) {
+                LoopEdges edges(fadeIn);
+                Signal output;
+                auto collect = [&](const float* p, int n) { output.insert(output.end(),p,p+2*n); };
+                for (int i=0; i<frames; i+=block)
+                    edges.push(original.data()+2*i,std::min(block,frames-i),collect);
+                edges.finish(collect);
+                if (output.size()!=original.size() || output.back()!=0 || output[output.size()-2]!=0) return false;
+                if (fadeIn && output.front()!=0) return false;
+                if (!fadeIn && frames>1 && output.front()!=original.front()) return false;
+                if (!reference.empty() && output!=reference) return false;
+                for (int i=0; i<frames; ++i) {
+                    if (output[2*i]!=-output[2*i+1]) return false;
+                    if (i>=96 && i<frames-96 && output[2*i]!=original[2*i]) return false;
+                }
+                reference=output;
+            }
+        }
+    }
+    return true;
+}
+
 int main() {
+    if (!checkLoopEdges()) return 10;
     QTemporaryDir temp("quality-XXXXXX");
     if (!temp.isValid()) return 2;
     struct Case { double speed; int cents; };

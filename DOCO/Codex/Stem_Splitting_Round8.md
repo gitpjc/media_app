@@ -21,7 +21,27 @@ SC Focus applies linear-phase EQ to SC Clean, cutting up to 1.25 dB below 150 Hz
 | Solo peak | 0.597 | 0.580 | 0.632 |
 | Four-stem benchmark peak before limiting | 1.055 | 1.055 | 1.036 |
 
-The click sounds softer in the short audition. A faint tick may remain. The four-stem sum still needs headroom. Thresholds follow [Round 6](Stem_Splitting_Round6.md). Equal quiet counts cannot establish equal bleed. Check with headphones. Paul's listening review is pending.
+Paul heard the click disappear in SC Clean. The four-stem sum still needs headroom. Thresholds follow [Round 6](Stem_Splitting_Round6.md). Equal quiet counts cannot establish equal bleed.
+
+## Listening decision and follow-up
+
+Keep SC Clean as the experimental candidate and SC Clarity 1+1 as the rollback point. Set aside the extra SC Focus EQ. Paul preferred SC Clean in 02, heard no clear difference in 03 apart from a shared loop click, and heard little change with EQ in 04 and 06–08. Moises AI was clearer in 05 and had smoother, better defined slides in 09. Paul auditioned 10–12 without reporting a preference.
+
+Three additional sessions reuse the original FLACs. All passed the CueSlice reader and frame-count checks on both sides. The original JSON files are unchanged.
+
+Paul confirmed that the repeat click disappeared in 13, agreed with the assessment in 14 and heard a clear difference in 15. See [Round 9](Stem_Splitting_Round9.md) for the playback fix and independent bass experiments.
+
+| ID | A | B | Inspection |
+| --- | --- | --- | --- |
+| 13 | SC Clarity 1+1 | SC Clean | Session 03 with only the loop end moved from 02:16.150 to 02:16.190. Start remains 02:12.450. |
+| 14 | Moises AI | SC Focus | 01:38.159–01:40.286, possible bleed or artifacts |
+| 15 | Moises AI | SC Clean | 01:42.960–01:43.347, slide dropout |
+
+**Loop click.** At 48 kHz the larger channel jump from the final sample back to the first fell from 0.4044 to 0.0121 full scale in both files, about 30 dB smaller. The sharp click was much less apparent in an offline playback of the revised join. The player repeats this short cached range directly. Test 13 checks the boundary hypothesis without changing player code.
+
+**Possible bleed.** The largest matched 40 ms difference in 14 began at 01:39.039. In a 120 ms window starting at 01:39.000, SC Focus and the imported guitar both had strong components around 226 Hz. The bass reference also has a nearby harmonic. Overlap alone cannot identify leakage. Check the shared frequencies before boosting harmonics.
+
+**Slide.** SC Clean is 7.9–8.2 dB below Moises AI across three consecutive matched 40 ms windows from 01:43.080 to 01:43.200. The first 226 ms of session 15 overlap the second original regression range, where SC Clean and SC Clarity cancel exactly. The dropout predates click control. Around 01:43.120–01:43.240 a 299 Hz component is much stronger in Moises AI bass and also present in imported vocals and guitar. Track pitch and continuity before considering any recovery. Include the full extended range in future tests.
 
 ### Slide regression checks
 

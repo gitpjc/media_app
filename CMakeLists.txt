@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CueSlice VERSION 0.26.1 LANGUAGES CXX RC)
+project(CueSlice VERSION 0.26.2 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 set(deps "${CMAKE_SOURCE_DIR}/build/deps")
