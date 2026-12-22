@@ -3,7 +3,7 @@
     "version": "0.26.2",
     "changedAt": "2026-12-22T18:49:00+11:00",
     "summary": "Reduce clicks when loops and drills repeat.",
-    "details": "Smooth the first and last 2 ms of repeated playback while keeping the selection, repeat length and exported audio unchanged. Round 9 research records listening results for slide recovery and guitar overlap, including the higher ringing tone near 1:43. Round 10 documents five offline slide comparisons, listening feedback and measurements of the remaining ringing at 1:45 and 3:38. Round 11 documents five offline comparisons and close-ups of the rising bass sound at 1:45 and 3:37. Round 12 records listening feedback and checks the timing and strength of the ringing tones."
+    "details": "Smooth the first and last 2 ms of repeated playback while keeping the selection, repeat length and exported audio unchanged. Round 9 research records listening results for slide recovery and guitar overlap, including the higher ringing tone near 1:43. Round 10 documents five offline slide comparisons, listening feedback and measurements of the remaining ringing at 1:45 and 3:38. Round 11 documents five offline comparisons and close-ups of the rising bass sound at 1:45 and 3:37. Round 12 records listening feedback and checks the timing and strength of the ringing tones. Round 13 compares CueSlice and imported Mother Mary stems and tests the existing bass processing on a second recording. The Mother Mary notes include feedback on sessions 01–05 and a waveform close-up at 0:21. Round 14 compares EQ and selective bass harmonic recovery on both songs in seven offline sessions with waveform and spectral checks."
   },
   {
     "version": "0.26.1",
