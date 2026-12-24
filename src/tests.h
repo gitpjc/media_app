@@ -689,6 +689,14 @@ int testApp(Window& window, const QString& folder) {
             practice.zoomIn->click();
             require(waitUntil([&]{return !lead.wave->detail.empty();}) &&
                     lead.wave->visible==practice.line->visible,"Stem zoom updates aligned detail");
+            for (int i=0;i<4;++i) practice.zoomIn->click();
+            require(waitUntil([&]{return !practice.line->pendingSpan;}) &&
+                    lead.wave->visible==practice.line->visible &&
+                    lead.wave->detailStart==practice.line->offset &&
+                    mixer->rows[6].wave->detailEnd==practice.line->detailEnd,
+                    "Deep zoom updates all seven lanes with the ruler");
+            practice.fit->click();
+            practice.zoomIn->click();
             mixer->showWave->click();
             chooseMixer();
             require(!mixer->state.visible && practice.clip(true).mix && practice.line->zoomed() &&
@@ -1313,15 +1321,27 @@ int testApp(Window& window, const QString& folder) {
         require(timeline->zoomed() && std::abs(timeline->at(int(pointer.x()))-focus)<1e-6,
                 "Wheel zoom keeps pointer time fixed");
         for (int i=0;i<3;++i) window.zoomIn->click();
+        require(waitUntil([&]{ return !timeline->pendingSpan && !timeline->detail.empty(); }),
+                "Rapid zoom settles with a complete detail view");
         QCoreApplication::processEvents();
         window.grab().save(folder+"/zoom-16x.png");
         require(window.zoomLevel->text()=="16×" && window.zoomLevel->width()==window.zoomLevel->sizeHint().width(),
                 "Zoom label fits its text at 16x");
+        auto beforeZoom=timeline->grab().toImage();
         for (int i=0;i<8 && window.zoomIn->isEnabled();++i) window.zoomIn->click();
+        require(timeline->pendingSpan && beforeZoom==timeline->grab().toImage(),
+                "Keep the rendered waveform intact during deep zoom");
         require(waitUntil([&]{ return timeline->detail.size()==2400; }),"Decode 50 ms of waveform detail");
         require(window.size()==originalSize && timeline->start==1 && timeline->end==2 &&
                 window.position==1.5,"Zoom preserves window, selection and playback position");
         window.grab().save(folder+"/zoom.png");
+        auto deepZoom=timeline->grab().toImage();
+        window.zoomOut->click();
+        require(timeline->pendingSpan && deepZoom==timeline->grab().toImage(),
+                "Zoom out never stretches the overview over the detailed view");
+        window.zoomIn->click();
+        require(waitUntil([&]{ return !timeline->pendingSpan; }) && timeline->detail.size()==2400,
+                "Reversing zoom supersedes pending detail");
         window.playing=true;
         window.position=1.53;
         window.repaintTime();
@@ -1331,6 +1351,11 @@ int testApp(Window& window, const QString& folder) {
         window.position=1.59;
         window.repaintTime();
         require(window.viewId==cachedView && timeline->containsTime(1.59),"Playback reuses waveform detail");
+        window.zoomOut->click();
+        window.position=1.65;
+        window.repaintTime();
+        require(waitUntil([&]{return !timeline->pendingSpan;}) && timeline->visible==0.1 &&
+                !timeline->detail.empty(),"Playback crossing an edge preserves the requested zoom");
         window.playing=false;
         window.seek(1.5);
         window.fit->click();

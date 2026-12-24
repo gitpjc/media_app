@@ -258,6 +258,15 @@ public:
         zoomIn->setToolTip("Zoom in");
         fit->setToolTip("Fit the entire waveform");
         line->viewChanged=[this]{ updateWaveView(); };
+        line->prepareZoom=[this]{
+            ++viewId;
+            cachedViewSpan=0;
+            detailScan.request_stop();
+            detailDelay.start(25);
+            zoomIn->setEnabled(line->pendingSpan>line->minimumSpan());
+            zoomOut->setEnabled(true);
+            fit->setEnabled(true);
+        };
         detailDelay.setSingleShot(true);
         connect(&detailDelay,&QTimer::timeout,this,&Window::loadDetail);
         updateWaveView();
@@ -783,15 +792,31 @@ public:
         }
     }
     void updateWaveView() {
+        line->pendingSpan=0;
         mixer->viewChanged();
         bool audio=media.audio && !line->video;
-        if (audio && playing && line->zoomed() && !line->detail.empty() &&
-            line->visible==cachedViewSpan && line->offset>=line->detailStart &&
-            line->offset+line->visible<=line->detailEnd) return;
+        updateZoomControls();
+        if (audio && playing && line->zoomed() && line->visible==cachedViewSpan) {
+            auto coversView=[this](const Timeline* wave) {
+                return !wave->detail.empty() && line->offset>=wave->detailStart &&
+                       line->offset+line->visible<=wave->detailEnd;
+            };
+            bool cached=coversView(line);
+            if (mixer->state.visible) {
+                for (int i=0;cached && i<stems::trackCount;++i)
+                    if (mixer->state.tracks[i].media.audio) cached=coversView(mixer->rows[i].wave);
+            }
+            if (cached) return;
+        }
         ++viewId;
         detailScan.request_stop();
         detailDelay.stop();
         line->detail.clear();
+        for (auto& row : mixer->rows) row.wave->detail.clear();
+        if (audio && line->zoomed()) detailDelay.start(playing ? 0 : 75);
+    }
+    void updateZoomControls() {
+        bool audio=media.audio && !line->video;
         for (auto b : {zoomIn,zoomOut,fit}) b->setVisible(audio);
         zoomLevel->setVisible(audio);
         zoomLabel->setVisible(audio);
@@ -802,25 +827,52 @@ public:
         fit->setEnabled(line->zoomed());
         double factor=media.duration/line->visible;
         zoomLevel->setText(QString::number(factor,'f',factor<10 && factor!=std::round(factor) ? 1 : 0)+"×");
-        if (line->zoomed()) detailDelay.start(playing ? 0 : 75);
     }
     void loadDetail() {
         // Decode ahead during playback so short views can share one block.
-        double span = playing ? qBound(line->visible,0.5,line->visible*6) : line->visible;
-        Clip view{media,line->offset,std::min(media.duration,line->offset+span)};
-        cachedViewSpan=line->visible;
-        line->detailStart=view.start;
-        line->detailEnd=view.end;
-        detailScan=std::jthread([this,id=viewId,view](std::stop_token stop){
+        double left=line->pendingSpan ? line->pendingLeft : line->offset;
+        double seconds=line->pendingSpan ? line->pendingSpan : line->visible;
+        double span=playing ? qBound(seconds,0.5,seconds*6) : seconds;
+        double end=std::min(media.duration,left+span);
+        std::vector<std::pair<Timeline*,Clip>> views;
+        views.emplace_back(line,Clip{media,left,end});
+        if (mixer->state.visible) {
+            for (int i=0;i<stems::trackCount;++i) {
+                const auto& track=mixer->state.tracks[i];
+                if (track.media.audio)
+                    views.emplace_back(mixer->rows[i].wave,stems::Mixer::waveClip(track,left,end));
+            }
+        }
+        detailScan=std::jthread([this,id=viewId,views=std::move(views),left,end,seconds](std::stop_token stop){
             try {
-                waveform(view,stop,[this,id](Peaks peaks){
-                    QMetaObject::invokeMethod(this,[this,id,p=std::move(peaks)]() mutable {
-                        if (viewId==id) { line->detail=std::move(p); line->update(); }
-                    });
+                // Only complete, aligned peak sets are handed to the UI thread.
+                std::vector<std::pair<Timeline*,Peaks>> ready;
+                for (const auto& [wave,clip] : views) {
+                    waveform(clip,stop,[&](Peaks p){ ready.emplace_back(wave,std::move(p)); },false);
+                    if (stop.stop_requested()) return;
+                }
+                QMetaObject::invokeMethod(this,[this,id,left,end,seconds,ready=std::move(ready)]() mutable {
+                    if (viewId!=id) return;
+                    for (auto& [wave,peaks] : ready) {
+                        wave->detailStart=left;
+                        wave->detailEnd=end;
+                        wave->detail=std::move(peaks);
+                        wave->update();
+                    }
+                    cachedViewSpan=seconds;
+                    if (line->pendingSpan) {
+                        line->applyView(left,seconds);
+                        mixer->viewChanged();
+                        updateZoomControls();
+                    }
                 });
             } catch (const std::exception& e) {
                 QMetaObject::invokeMethod(this,[this,id,error=QString::fromUtf8(e.what())]{
-                    if (viewId==id) status->setText(error);
+                    if (viewId==id) {
+                        line->pendingSpan=0;
+                        updateZoomControls();
+                        status->setText(error);
+                    }
                 });
             }
         });
@@ -881,7 +933,7 @@ public:
         double t = position.load();
         if (!clock->text().isEmpty() && t==line->cursor) return;
         clock->setText(stamp(t));
-        if (playing && line->zoomed() && line->containsTime(line->cursor) &&
+        if (playing && line->zoomed() && !line->pendingSpan && line->containsTime(line->cursor) &&
             !line->containsTime(t) && !line->pan->isSliderDown()) {
             double left=qBound(0.,t-line->visible*0.1,media.duration-line->visible);
             line->setView(left,line->visible);

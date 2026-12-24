@@ -17,6 +17,17 @@ Open the numbered JSON files under `Sessions/Round 14 Mother Mary (CueSlice Sess
 | Time On My Hands | 05 | SC Glide Control | SC Recovery | 1:37.350–1:41.450 | Background under notes |
 | Time On My Hands | 06 | SC EQ | SC Recovery | 1:37.350–1:41.450 | Brightness versus clarity |
 | Time On My Hands | 07 | Moises AI | SC Recovery | 1:37.350–1:49.400 | Slides, sustain and the old click |
+| Mother Mary | 08 | Moises AI | SC Recovery | 0:20.360–0:22.050 | Follow-up using the exact loop from 04 |
+
+## Paul's listening results and follow-up
+
+Paul agreed with the assessment after hearing 08 (A Moises AI, B SC Recovery). [Round 15](Stem_Splitting_Round15.md) follows the upper frequencies through the processing stages.
+
+Paul preferred A (SC Glide Control) for clarity in 01. He heard no significant difference in 02, 05 or 06. In 03 he heard more bass, muddier tone and less high-end definition in B (SC Recovery) than A (Moises AI). In 07 he preferred A (Moises AI) for definition, slides and sustain. Neither change earned a consistent preference over the baseline.
+
+In 04 Paul heard the short unwanted sound and asked whether Moises also contained it. Both sides of 04 are local experiments. Session 08 uses the same loop with Moises AI on A and SC Recovery on B. The session reader decoded 81,120 frames per side at 48 kHz.
+
+At 0:21.052–0:21.199 I heard a short, rounder sound in Moises and a more conspicuous hollow onset in both local versions. In a mono comparison over all 147 ms, the 500–1000 Hz waveforms correlated at 0.90 between Moises and each local version. The strongest absolute sample occurred at 21.162 s in Moises and 21.125 s in both local versions. This describes different peak shapes, not a 37 ms track offset. The original mix has overlapping guitar and drums. The shared event alone cannot distinguish a bass articulation from bleed. Avoid gating the entire event.
 
 ## Processing
 

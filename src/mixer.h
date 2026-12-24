@@ -51,34 +51,24 @@ class Mixer : public QSplitter {
     QCheckBox* match=new StemCheckBox("Match loudness");
     QLabel* hint=new QLabel;
     QHBoxLayout* rulerRow;
-    std::jthread scan,detail;
-    int revision=0,detailId=0;
+    std::jthread scan;
+    int revision=0;
     bool syncing=false;
-    QTimer delay;
     static constexpr int labelWidth=380;
 
-    void scanWaves(bool zoom) {
+    void scanWaves() {
         auto sources=state.tracks;
         auto id=revision;
-        auto token=detailId;
-        double start=zoom ? line->offset : 0;
-        double end=zoom ? std::min(line->duration,start+line->visible) : line->duration;
-        auto& job=zoom ? detail : scan;
-        job=std::jthread([this,sources,id,token,zoom,start,end](std::stop_token stop){
+        scan=std::jthread([this,sources,id,end=line->duration](std::stop_token stop){
             for (int i=0;i<trackCount && !stop.stop_requested();++i) {
                 if (!sources[i].media.audio) continue;
                 try {
-                    Clip lane{sources[i].media,start,end};
-                    lane.mix=std::make_shared<Mix>(Mix{{sources[i].media,1.f,sources[i].offsetMs/1000}});
+                    auto lane=waveClip(sources[i],0,end);
                     waveform(lane,stop,[=,this](Peaks peaks){
                         QMetaObject::invokeMethod(this,[=,this,p=std::move(peaks)]() mutable {
-                            if (id!=revision || (zoom && token!=detailId)) return;
+                            if (id!=revision) return;
                             auto wave=rows[i].wave;
-                            if (zoom) {
-                                wave->detailStart=start;
-                                wave->detailEnd=end;
-                                wave->detail=std::move(p);
-                            } else wave->peaks=std::move(p);
+                            wave->peaks=std::move(p);
                             wave->update();
                         });
                     });
@@ -170,6 +160,11 @@ class Mixer : public QSplitter {
     }
 public:
     State state;
+    static Clip waveClip(const Track& track,double start,double end) {
+        Clip lane{track.media,start,end};
+        lane.mix=std::make_shared<Mix>(Mix{{track.media,1.f,track.offsetMs/1000}});
+        return lane;
+    }
     LiveMix live{};
     Picture* picture;
     QPushButton* importButton=new Rounded<QPushButton>("Import existing stems…");
@@ -387,8 +382,6 @@ public:
         }
         list->setWidget(body);
         layout->addWidget(list,1);
-        delay.setSingleShot(true);
-        connect(&delay,&QTimer::timeout,this,[this]{ scanWaves(true); });
         bar->hide(); caption->hide(); list->hide();
     }
     bool eventFilter(QObject* obj,QEvent* e) override {
@@ -440,7 +433,7 @@ public:
         }
         auto scroll=list->verticalScrollBar()->value();
         install(state,picture->isVisible());
-        viewChanged();
+        line->viewChanged();
         list->verticalScrollBar()->setValue(scroll);
     }
     void setWaveHeight() {
@@ -470,12 +463,8 @@ public:
     }
     void stopScans() {
         ++revision;
-        ++detailId;
-        delay.stop();
         scan.request_stop();
-        detail.request_stop();
         if (scan.joinable()) scan.join();
-        if (detail.joinable()) detail.join();
     }
     void install(State next,bool video) {
         ++revision;
@@ -486,17 +475,12 @@ public:
         live.store(state.mix());
         display(state.visible,video);
         list->verticalScrollBar()->setValue(0);
-        if (state.size()) scanWaves(false);
+        if (state.size()) scanWaves();
     }
     void viewChanged() {
-        ++detailId;
-        detail.request_stop();
-        delay.stop();
         if (!state.visible) return;
         setWaveHeight();
         sync();
-        for (auto& r : rows) r.wave->detail.clear();
-        if (state.size() && line->zoomed()) delay.start(75);
     }
     void sync() {
         if (!state.visible) return;

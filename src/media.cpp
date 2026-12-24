@@ -436,7 +436,7 @@ void audioBlocks(const Clip& c, int rate, int channels, std::stop_token stop, co
     }
 }
 
-void waveform(const Clip& clip, std::stop_token stop, std::function<void(Peaks)> publish) {
+void waveform(const Clip& clip, std::stop_token stop, std::function<void(Peaks)> publish, bool progressive) {
     const auto& m = clip.media;
     auto frames = std::llround(clip.end*m.rate) - std::llround(clip.start*m.rate);
     if (frames <= 0) return;
@@ -453,7 +453,7 @@ void waveform(const Clip& clip, std::stop_token stop, std::function<void(Peaks)>
             }
         }
         auto now = std::chrono::steady_clock::now();
-        if (now >= next) {
+        if (progressive && now >= next) {
             publish(peaks);
             next = now + std::chrono::milliseconds(250);
         }

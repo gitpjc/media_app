@@ -2,6 +2,22 @@
 
 Windows 11 · Research reviewed 15 December 2026 · Application baseline 0.16.4
 
+## Listening checks before sharing comparisons
+
+Listen to both sides of every proposed loop at matched levels, including the repeat boundary. Check the candidate in isolation and against the baseline. Include exposed notes, sustained slides and quiet passages where other instruments are easy to hear. Use waveform and spectral checks to investigate what you hear.
+
+If obvious bleed, distortion, clicks, missing notes or cut-off tails make a candidate unsuitable, stop and record the reason. Summarise the result without sending listening assignments. If playback cannot be checked, disclose that and hold the comparison. Share only the shortest set of examples that can settle a meaningful listening question. Name A and B and give the exact listening range for each.
+
+## Quality across different recordings
+
+Use one general separation approach with the same settings for every song. Choose it for the best overall quality across varied recordings. The algorithm can respond to the audio using the same rules everywhere. Do not select models or settings by song, artist or genre, or add track-specific frequency cuts or timestamp exceptions.
+
+Treat Mother Mary and Time On My Hands as development examples from one artist and album. Multiple excerpts or different exports of one song still count as one recording. Use individual problem passages to diagnose weaknesses and check for regressions.
+
+Before promoting a change to the default, test the same settings on unfamiliar recordings reserved for evaluation. Include different genres, eras, sparse and dense arrangements, clean and distorted instruments, acoustic and synth bass, and live and studio mixes as material becomes available. Keep the results provisional while coverage is narrow.
+
+Record improvements, ties and regressions per song against the current baseline. Give each song equal weight regardless of the number of excerpts. Review the typical result and the worst regressions separately. A slight loss on one track can be acceptable if overall quality improves. Investigate severe failures such as lost notes or obvious bleed even when most songs improve.
+
 ## Recommendation
 
 **Split the original recording once, then practise from the cached audio.** For a guitarist, the useful test is whether the picking, slides and bends remain clear at 0.60× and whether the backing sounds natural with the guitar muted. A model can do well on one and poorly on the other. Evaluate both before choosing the default.

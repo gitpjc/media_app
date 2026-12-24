@@ -30,6 +30,8 @@ public:
     double duration = 0, start = 0, end = 0, cursor = 0;
     Peaks peaks, detail;
     double offset = 0, visible = 0;
+    double pendingLeft = 0, pendingSpan = 0;
+    std::function<void()> prepareZoom;
     double detailStart = 0, detailEnd = 0;
     QScrollBar* pan = new QScrollBar(Qt::Horizontal,this);
     std::function<void()> viewChanged;
@@ -67,6 +69,11 @@ public:
     double minimumSpan() const { return std::min(duration,0.05); }
     bool containsTime(double t) const { return t>=offset && t<=offset+visible+1e-9; }
     void setView(double left,double seconds) {
+        applyView(left,seconds);
+        if (viewChanged) viewChanged();
+    }
+    void applyView(double left,double seconds) {
+        pendingSpan=0;
         visible = video ? duration : qBound(minimumSpan(),seconds,duration);
         offset = qBound(0.,left,duration-visible);
         QSignalBlocker block(pan);
@@ -77,15 +84,22 @@ public:
             pan->setSingleStep(std::max(1,pan->pageStep()/10));
             pan->setValue(qRound(offset*1000));
         }
-        if (viewChanged) viewChanged();
         update();
     }
     void zoom(double factor,double focus) {
         if (!duration || video) return;
-        double seconds=qBound(minimumSpan(),visible/factor,duration);
-        if (seconds==visible) return;
-        if (!containsTime(focus)) focus=offset+visible/2;
-        setView(focus-(focus-offset)*seconds/visible,seconds);
+        double span=pendingSpan ? pendingSpan : visible;
+        double left=pendingSpan ? pendingLeft : offset;
+        double seconds=qBound(minimumSpan(),span/factor,duration);
+        if (seconds==span) return;
+        if (focus<left || focus>left+span) focus=left+span/2;
+        left=qBound(0.,focus-(focus-left)*seconds/span,duration-seconds);
+        // Avoid stretching a single overview peak across multiple pixels.
+        if (prepareZoom && seconds<duration && seconds*peaks.size()<duration*(width()-36)) {
+            pendingLeft=left;
+            pendingSpan=seconds;
+            prepareZoom();
+        } else setView(left,seconds);
     }
     void reveal(double t) {
         if (zoomed() && !containsTime(t)) setView(t-visible/2,visible);
@@ -101,7 +115,10 @@ public:
         if (!duration || video || !e->angleDelta().y() || (lane && !e->modifiers().testFlag(Qt::ControlModifier))) {
             e->ignore(); return;
         }
-        (master ? master : this)->zoom(std::exp2(e->angleDelta().y()/120.),at(qRound(e->position().x())));
+        auto target=master ? master : this;
+        double fraction=qBound(0.,(e->position().x()-18)/(width()-36),1.);
+        double focus=target->pendingSpan ? target->pendingLeft+fraction*target->pendingSpan : at(qRound(e->position().x()));
+        target->zoom(std::exp2(e->angleDelta().y()/120.),focus);
         e->accept();
     }
     void paintEvent(QPaintEvent*) override {

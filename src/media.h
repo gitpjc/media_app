@@ -45,7 +45,7 @@ struct CodecInfo {
 };
 Media inspect(const QString& path,CodecInfo* info=nullptr);
 void audioBlocks(const Clip& clip, int rate, int channels, std::stop_token stop, const Samples& send);
-void waveform(const Clip&, std::stop_token, std::function<void(Peaks)> publish);
+void waveform(const Clip&, std::stop_token, std::function<void(Peaks)> publish, bool progressive=true);
 void videoFrames(const Media&, std::stop_token, const std::atomic<double>& time,
                  std::function<void(QImage)> display);
 struct AudioDevice { QString id, name; };
