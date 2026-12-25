@@ -8,7 +8,10 @@ import sys
 ROOT = Path(__file__).resolve().parent
 WEIGHT = ROOT / "models" / "5c90dfd2-34c22ccb.th"
 SHA256 = "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd"
-SOURCES = {"Guitar-Combined": "guitar", "Bass": "bass", "Drums": "drums", "Vocals": "vocals"}
+SOURCES = {
+    "Guitar-Combined": "guitar", "Bass": "bass", "Drums": "drums", "Vocals": "vocals",
+    "Keyboards": "piano", "Other-Instruments": "other",
+}
 
 
 def report(percent, message):
@@ -96,21 +99,32 @@ def separate(model, device, audio, roles, files, progress=None):
 def main(roles):
     guard = "Bass:guard" in roles
     kim = "Vocals:kim" in roles
-    roles = [{"Bass:guard": "Bass", "Vocals:kim": "Vocals"}.get(role, role) for role in roles]
-    if not roles or len(set(roles)) != len(roles) or not set(roles).issubset(SOURCES):
+    guard_strings = "Strings:guard" in roles
+    mega = [name for name in ("Keyboards", "Strings") if name + ":mega" in roles or
+            (name == "Strings" and guard_strings)]
+    overrides = {"Bass:guard": "Bass", "Vocals:kim": "Vocals"}
+    overrides.update({name + ":mega": name for name in mega})
+    overrides["Strings:guard"] = "Strings"
+    roles = [overrides.get(role, role) for role in roles]
+    if not roles or len(set(roles)) != len(roles) or set(roles).difference(SOURCES, mega):
         raise ValueError("Invalid instrument selection.")
+    audio = np.memmap("input.f32", dtype="<f4", mode="r").reshape(-1, 2)
+    sys.path.insert(0, str(ROOT))
+    global torch, HTDemucs, load_model
+    import torch
+    from demucs.htdemucs import HTDemucs
+    from demucs.states import load_model
+
     torch.set_num_threads(min(6, torch.get_num_threads()))
     torch.manual_seed(0)
-    audio = np.memmap("input.f32", dtype="<f4", mode="r").reshape(-1, 2)
     with torch.inference_mode():
         devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
-        if guard or kim:
-            sys.path.insert(0, str(ROOT))
+        if guard or kim or mega:
             import alternatives
         for device in devices:
             try:
-                if guard or kim:
-                    alternatives.run(sys.modules[__name__], device, audio, roles, guard, kim)
+                if guard or kim or mega:
+                    alternatives.run(sys.modules[__name__], device, audio, roles, guard, kim, mega, guard_strings)
                 else:
                     report(9, "Checking local HTDemucs 6s weights…")
                     with ExitStack() as stack:
@@ -130,9 +144,6 @@ if __name__ == "__main__":
     try:
         report(5, "Starting local separation engine…")
         import numpy as np
-        import torch
-        from demucs.htdemucs import HTDemucs
-        from demucs.states import load_model
         main(sys.argv[1:])
     except Exception as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)

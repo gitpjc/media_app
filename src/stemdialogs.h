@@ -16,7 +16,9 @@ inline int guessRole(QString path) {
     }
     name.replace(QRegularExpression("[^a-z]+")," ");
     const char* patterns[]={"lead guitar|solo guitars?|guitars? lead","rhythm guitars?|guitars? rhythm",
-        "bass","drums?","vocals?","keys|keyboards?|piano|synth|organ","other( instruments)?","guitars? combined|combined guitars?|guitars?"};
+        "bass","drums?","vocals?","keys|keyboards?|piano|synth|organ","other( instruments)?",
+        "guitars? combined|combined guitars?|guitars?","strings|string section"};
+    static_assert(std::size(patterns)==count);
     for (int i=0;i<count;++i)
         if (name.contains(QRegularExpression(QString("\\b(%1)\\b").arg(patterns[i])))) return i;
     return -1;
@@ -32,10 +34,13 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
     title->setObjectName("historyTitle");
     layout->addWidget(title);
     layout->addWidget(new QLabel("Use full-length WAV, FLAC or MP3 stems. Check the instrument assignments.\n"
-                                "Source B keeps your A tracks and checks timing against them."));
+                                "Choose a source. Moises AI goes first and moves existing A and B down."));
+    bool hasMoises=false;
+    for (int i=0;i<count;++i) hasMoises|=next.tracks[i].model=="Moises AI";
     auto bank=new QComboBox;
-    bank->addItems({"A · Primary","B · Imported comparison"});
-    bank->setCurrentIndex(next.has(0) ? 1 : 0);
+    bank->addItems({"A · Primary","B · Comparison","C · Comparison"});
+    bank->addItem(hasMoises ? "Moises AI · Update A" : "Moises AI · Insert as A");
+    bank->setCurrentIndex(!next.has(0) ? 0 : !next.has(1) ? 1 : 2);
     layout->addWidget(bank);
     auto choose=new Rounded<QPushButton>("Choose files…");
     layout->addWidget(choose,0,Qt::AlignLeft);
@@ -66,8 +71,9 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
     }
     auto populate=[&]{
         int base=bank->currentIndex()*count;
+        if (base==trackCount && hasMoises) base=0;
         for (int i=0;i<count;++i)
-            fields[i]->setText(QDir::toNativeSeparators(next.tracks[base+i].media.path));
+            fields[i]->setText(base==trackCount ? QString() : QDir::toNativeSeparators(next.tracks[base+i].media.path));
     };
     QObject::connect(bank,&QComboBox::currentIndexChanged,&dialog,populate);
     populate();
@@ -92,11 +98,25 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
         State updated=next;
         try {
             int base=bank->currentIndex()*count;
+            bool moises=base==trackCount;
+            if (moises) base=0;
+            if (moises && !hasMoises) {
+                if (next.has(2) && next.has(0)) error("Source C is occupied. Free a source before inserting Moises AI.");
+                if (std::none_of(fields.begin(),fields.end(),[](auto f){return !f->text().trimmed().isEmpty();}))
+                    error("Choose the Moises AI stems to import.");
+                if (next.has(0)) {
+                    for (int k=trackCount-1;k>=count;--k) updated.tracks[k]=next.tracks[k-count];
+                    for (int i=0;i<count;++i) {
+                        updated.tracks[i]={};
+                        updated.preferred[i]=std::min(banks-1,next.preferred[i]+1);
+                    }
+                }
+            }
             QList<int> analyse;
             for (int i=0;i<count;++i) {
                 QString path=QDir::fromNativeSeparators(fields[i]->text().trimmed());
                 auto& t=updated.tracks[base+i];
-                if (path.isEmpty()) { t={}; continue; }
+                if (path.isEmpty()) { if (t.media.audio) analyse.append(i); t={}; continue; }
                 for (int j=0;j<i;++j) {
                     if (QFileInfo(path)==QFileInfo(updated.tracks[base+j].media.path))
                         error("The same file cannot be assigned to two instruments.");
@@ -104,8 +124,8 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
                 if (QFileInfo(path)==QFileInfo(t.media.path)) continue;
                 t={};
                 t.media=validate(path,source,true);
-                if (base || std::abs(t.media.duration-source.duration)>0.10 || updated.paired(i))
-                    analyse.append(i);
+                if (moises) t.model="Moises AI";
+                analyse.append(i);
             }
             if (updated.tracks[base+combinedGuitar].media.audio &&
                 (updated.tracks[base].media.audio || updated.tracks[base+1].media.audio))
@@ -118,10 +138,11 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
                     try {
                         for (int i : analyse) {
                             if (stop.stop_requested()) break;
-                            auto& a=updated.tracks[i];
-                            auto& b=updated.tracks[i+count];
-                            if (!base) alignment::analyse(a,nullptr,source,stop);
-                            if (b.media.audio) alignment::analyse(b,a.media.audio ? &a : nullptr,source,stop);
+                            auto& track=updated.tracks[base+i];
+                            int other=updated.first(i,base+i);
+                            if (track.media.audio && (other>=0 || base || std::abs(track.media.duration-source.duration)>0.1))
+                                alignment::analyse(track,other<0 ? nullptr : &updated.tracks[other],source,stop);
+                            alignment::matchLevels(updated,i,stop);
                         }
                     } catch (const std::exception& e) { failure=QString::fromUtf8(e.what()); }
                     QMetaObject::invokeMethod(&progress,&QDialog::accept,Qt::QueuedConnection);
@@ -136,10 +157,10 @@ inline bool importDialog(QWidget* parent,const Media& source,State& next) {
                     ".\n\nImport at 0 ms and adjust timing in the mixer? No audio will be stretched.",
                     QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
             }
-            for (int i=0;i<count;++i) if (updated.paired(i))
-                updated.tracks[i+base].solo=updated.tracks[i+count-base].solo;
-            updated.side=updated.has(0) ? 0 : 1;
-            if (!updated.has(1)) updated.match=false;
+            for (int i : analyse) if (updated.paired(i+base))
+                updated.tracks[i+base].solo=updated.tracks[updated.first(i,i+base)].solo;
+            updated.side=updated.has(0) ? 0 : updated.has(1) ? 1 : updated.has(2) ? 2 : 0;
+            if (int(updated.has(0))+updated.has(1)+updated.has(2)<2) updated.match=false;
             updated.visible=updated.active=updated.size()>0;
             next=std::move(updated);
             dialog.accept();
@@ -176,9 +197,11 @@ inline bool saveDialog(QWidget* parent,const Media& media,const State& state,boo
     stack->setContentsMargins(0,0,0,0);
     stack->setSpacing(5);
     for (int row=0;row<trackCount;++row) {
-        int i=row/2+(row%2)*count;
+        int i=rowIndex(row);
         if (!state.tracks[i].media.audio) continue;
-        boxes[i]=new StemCheckBox(state.label(i));
+        auto label=state.label(i);
+        if (state.has(2) && !state.tracks[i].model.isEmpty()) label+=" · "+state.tracks[i].model;
+        boxes[i]=new StemCheckBox(label);
         boxes[i]->setChecked(true);
         stack->addWidget(boxes[i]);
     }

@@ -432,6 +432,7 @@ public:
         shortcut(Qt::Key_E,"Set selection end",[this]{ mark(false); });
         shortcut(Qt::Key_A,"Listen to mixer source A",[this]{ mixer->compare(0); });
         shortcut(Qt::Key_B,"Listen to mixer source B",[this]{ mixer->compare(1); });
+        shortcut(Qt::Key_C,"Listen to mixer source C",[this]{ mixer->compare(2); });
         connect(theme,&QToolButton::toggled,this,[this]{ styleWindow(); });
         connect(&refresh,&QTimer::timeout,this,[this]{ repaintTime(); });
         adjust.setSingleShot(true);
@@ -721,6 +722,8 @@ public:
                 width:10px; height:10px; border-radius:6px; border:1px solid %6; background:transparent; }
             QFrame#instrument QRadioButton::indicator:checked { background:%5; border-color:%5; }
             QFrame#instrument QRadioButton#sourceB::indicator:checked { background:%7; border-color:%7; }
+            QFrame#instrument QRadioButton#sourceC::indicator:checked { background:#b184e8; border-color:#b184e8; }
+            QPushButton#sourceC:checked { background:#ccabff; color:#10232b; }
             QFrame#instrument QRadioButton:hover { color:%8; }
             QPushButton#sourceA:checked {
                 background:#51e1bf; color:#10232b; }
@@ -847,17 +850,24 @@ public:
         double left=line->pendingSpan ? line->pendingLeft : line->offset;
         double seconds=line->pendingSpan ? line->pendingSpan : line->visible;
         double span=playing ? qBound(seconds,0.5,seconds*6) : seconds;
+        double first=left;
+        // Reuse a strip of detailed peaks across successive drag ticks in either direction.
+        if (double step=line->edgeStep()) {
+            double extra=std::min(seconds,2.);
+            first=step<0 ? std::max(0.,left-extra) : left;
+            span=seconds+(step>0 ? extra : 0.);
+        }
         double end=std::min(media.duration,left+span);
         std::vector<std::pair<Timeline*,Clip>> views;
-        views.emplace_back(line,Clip{media,left,end});
+        views.emplace_back(line,Clip{media,first,end});
         if (mixer->state.visible) {
             for (int i=0;i<stems::trackCount;++i) {
                 const auto& track=mixer->state.tracks[i];
                 if (track.media.audio)
-                    views.emplace_back(mixer->rows[i].wave,stems::Mixer::waveClip(track,left,end));
+                    views.emplace_back(mixer->rows[i].wave,stems::Mixer::waveClip(track,first,end));
             }
         }
-        detailScan=std::jthread([this,id=viewId,views=std::move(views),left,end,seconds](std::stop_token stop){
+        detailScan=std::jthread([this,id=viewId,views=std::move(views),first,left,end,seconds](std::stop_token stop){
             try {
                 // Only complete, aligned peak sets are handed to the UI thread.
                 std::vector<std::pair<Timeline*,Peaks>> ready;
@@ -865,10 +875,10 @@ public:
                     waveform(clip,stop,[&](Peaks p){ ready.emplace_back(wave,std::move(p)); },false);
                     if (stop.stop_requested()) return;
                 }
-                QMetaObject::invokeMethod(this,[this,id,left,end,seconds,ready=std::move(ready)]() mutable {
+                QMetaObject::invokeMethod(this,[this,id,first,left,end,seconds,ready=std::move(ready)]() mutable {
                     if (viewId!=id) return;
                     for (auto& [wave,peaks] : ready) {
-                        wave->detailStart=left;
+                        wave->detailStart=first;
                         wave->detailEnd=end;
                         wave->detail=std::move(peaks);
                         wave->update();
@@ -958,7 +968,7 @@ public:
         double t = position.load();
         if (!clock->text().isEmpty() && t==line->cursor) return;
         clock->setText(stamp(t));
-        if (playing && line->zoomed() && !line->pendingSpan && line->containsTime(line->cursor) &&
+        if (playing && line->zoomed() && !line->selecting() && !line->pendingSpan && line->containsTime(line->cursor) &&
             !line->containsTime(t) && !line->pan->isSliderDown()) {
             double left=qBound(0.,t-line->visible*0.1,media.duration-line->visible);
             line->panTo(left);
@@ -1206,15 +1216,19 @@ public:
         QDialog dialog(this);
         dialog.setWindowTitle("Save session as");
         auto layout=new QVBoxLayout(&dialog);
+        layout->setContentsMargins(20,18,20,18);
+        layout->setSpacing(9);
         layout->addWidget(new QLabel("<b>Session name</b>"));
         auto title=new QLineEdit(sessionPath.isEmpty() ? QFileInfo(media.path).completeBaseName() :
             QFileInfo(sessionPath).fileName().chopped(sessions::suffix.size())+" copy");
         layout->addWidget(title);
-        layout->addWidget(new QLabel("Save in"));
+        layout->addWidget(new QLabel("<b>Save in</b>"));
         auto row=new QHBoxLayout;
         auto folder=new QLineEdit(QDir::toNativeSeparators(sessionPath.isEmpty() ?
             QFileInfo(media.path).absolutePath() : QDir::cleanPath(QFileInfo(sessionPath).absoluteDir().absoluteFilePath(".."))));
-        row->addWidget(folder);
+        title->setObjectName("stemPath");
+        folder->setObjectName("stemPath");
+        row->addWidget(folder,1);
         auto browseFolder=new Rounded<QPushButton>("Browse…");
         row->addWidget(browseFolder);
         layout->addLayout(row);
@@ -1227,12 +1241,25 @@ public:
         auto contents=QString("The folder will include the original recording");
         int tracks=mixer->state.size();
         if (tracks) contents+=QString(" and %1 %2").arg(tracks).arg(tracks==1 ? "stem" : "stems");
-        layout->addWidget(new QLabel(contents+".\nSource files total "+QLocale().formattedDataSize(bytes)+". Generated stems use FLAC where supported.\n"
-            "Move or share the whole folder to keep the files together."));
-        auto preview=new QLabel;
-        preview->setTextFormat(Qt::PlainText);
-        preview->setWordWrap(true);
-        layout->addWidget(preview);
+        auto details=new QLabel(contents+".\nSource files total "+QLocale().formattedDataSize(bytes)+
+            ". Generated stems use FLAC where supported.\nMove or share the whole folder to keep the files together.");
+        details->setObjectName("sessionDetails");
+        details->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+        layout->addWidget(details);
+        layout->addSpacing(4);
+        layout->addWidget(new QLabel("<b>Session file</b>"));
+        // Reserve space even when the initial name only shows a one-line validation message.
+        auto preview=new QPlainTextEdit;
+        preview->setAccessibleName("Session file");
+        preview->setReadOnly(true);
+        preview->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        preview->setFrameShape(QFrame::NoFrame);
+        preview->document()->setDocumentMargin(0);
+        preview->verticalScrollBar()->setObjectName("historyScroll");
+        layout->addWidget(preview,1);
+        preview->ensurePolished();
+        preview->setMinimumHeight(4*preview->fontMetrics().lineSpacing()+6);
+        preview->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
         auto buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
         layout->addWidget(buttons);
         QString path;
@@ -1247,7 +1274,7 @@ public:
                 error="Enter a valid session name.";
             else if (!QDir::isAbsolutePath(parent) || !QDir(parent).exists()) error="Choose an existing parent folder.";
             else if (QFileInfo::exists(dir)) error="This folder already exists. Choose a new name.";
-            preview->setText(error.isEmpty() ? QDir::toNativeSeparators(path) : error);
+            preview->setPlainText(error.isEmpty() ? QDir::toNativeSeparators(path) : error);
             buttons->button(QDialogButtonBox::Save)->setEnabled(error.isEmpty());
         };
         connect(title,&QLineEdit::textChanged,&dialog,refreshPath);
@@ -1256,7 +1283,7 @@ public:
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         refreshPath();
         title->selectAll();
-        dialog.resize(530,dialog.sizeHint().height());
+        dialog.resize(640,dialog.minimumSizeHint().height());
         return dialog.exec()==QDialog::Accepted ? path : QString();
     }
     void saveSession(bool saveAs) {
@@ -1316,6 +1343,7 @@ public:
         video.request_stop();
         scan={}; video={};
         pendingFrame=false;
+        line->cancelSelectionDrag();
         media=next;
         codecInfo=std::move(nextInfo);
         codecAction->setEnabled(true);
@@ -1431,14 +1459,15 @@ public:
     void generateStems() {
         if (!generateTracks->isEnabled()) return;
         separation::Request req{media};
-        if (!separation::choose(this,req,line->start,line->end,engine.roles,engine.alternatives)) return;
+        if (!separation::choose(this,req,line->start,line->end,engine.roles,engine.alternatives,mixer->state)) return;
+        int base=req.bank*stems::count;
         QStringList replaced;
-        for (int i : req.roles) if (mixer->state.tracks[i].media.audio) replaced<<stems::names[i];
+        for (int i : req.roles) if (mixer->state.tracks[base+i].media.audio) replaced<<stems::names[i];
         if (req.roles.contains(stems::combinedGuitar)) {
-            for (int i : {0,1}) if (mixer->state.tracks[i].media.audio) replaced<<stems::names[i];
+            for (int i : {0,1}) if (mixer->state.tracks[base+i].media.audio) replaced<<stems::names[i];
         }
         if (!replaced.isEmpty() && QMessageBox::question(this,"Replace mixer tracks?",
-            "Replace these tracks in the mixer? Existing files will be kept.\n\n"+replaced.join("\n"),
+            "Replace these tracks in source "+stems::bankName(req.bank)+"? Existing files will be kept.\n\n"+replaced.join("\n"),
             QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         startGeneration(req);
     }
@@ -1467,11 +1496,10 @@ public:
             try {
                 result=separation::render(req,backend,root,stop,progress);
                 for (int i : req.roles) {
-                    auto& other=prior.tracks[i+stems::count];
-                    if (!other.media.audio || stop.stop_requested()) continue;
+                    prior.tracks[req.bank*stems::count+i]={result.outputs[i]};
+                    if (!prior.paired(req.bank*stems::count+i) || stop.stop_requested()) continue;
                     progress(99,"Checking comparison levels…");
-                    prior.tracks[i]={result.outputs[i]};
-                    stems::alignment::matchLevels(prior.tracks[i],other,stop);
+                    stems::alignment::matchLevels(prior,i,stop);
                 }
             }
             catch (const std::exception& e) { error=QString::fromUtf8(e.what()); }
@@ -1488,21 +1516,22 @@ public:
                     return;
                 }
                 auto next=mixer->state;
+                int base=req.bank*stems::count;
                 if (req.roles.contains(stems::combinedGuitar)) {
-                    next.tracks[0]={};
-                    next.tracks[1]={};
+                    next.tracks[base]={};
+                    next.tracks[base+1]={};
                 }
                 for (int i : req.roles) {
-                    next.tracks[i]={result.outputs[i]};
-                    next.tracks[i].generated=true;
-                    next.tracks[i].model=separation::modelName(req.models[i]);
-                    next.tracks[i+stems::count].solo=false;
-                    if (next.paired(i)) {
-                        next.tracks[i].matchGain=prior.tracks[i].matchGain;
-                        next.tracks[i+stems::count].matchGain=prior.tracks[i+stems::count].matchGain;
+                    auto& track=next.tracks[base+i];
+                    track={result.outputs[i]};
+                    track.generated=true;
+                    track.model=separation::modelName(req.models[i]);
+                    for (int k=i;k<stems::trackCount;k+=stems::count) {
+                        next.tracks[k].solo=false;
+                        next.tracks[k].matchGain=prior.tracks[k].matchGain;
                     }
                 }
-                next.side=0;
+                next.side=req.bank;
                 next.visible=next.active=true;
                 mixer->install(std::move(next),media.video);
                 updateWaveView();
@@ -1558,7 +1587,7 @@ public:
         std::vector<ExportRequest> jobs;
         auto scope=options.selection ? Scope::Selection : Scope::EntireFile;
         for (int row=0;row<=stems::trackCount;++row) {
-            int i=row==stems::trackCount ? row : row/2+(row%2)*stems::count;
+            int i=row==stems::trackCount ? row : stems::rowIndex(row);
             bool mix=i==stems::trackCount;
             if (mix ? !options.mix : !options.individual[i]) continue;
             auto job=prepareExport(scope,mix ? QString("Mix") : "stem-"+mixer->state.label(i));

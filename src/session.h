@@ -122,12 +122,12 @@ inline void write(const QString& path,const Snapshot& s,const Progress& progress
     QJsonObject preferred;
     for (int i=0;i<stems::trackCount;++i) {
         int role=i%stems::count;
-        if (i<stems::count) preferred[stems::names[i]]=m.preferred[i] ? "B" : "A";
+        if (i<stems::count) preferred[stems::names[i]]=stems::bankName(m.preferred[i]);
         auto& t=m.tracks[i];
         if (!t.media.audio) continue;
-        QString bank=i<stems::count ? "A" : "B";
+        QString bank=stems::bankName(i/stems::count);
         QString label=m.source(i)+"-"+stems::labels[role];
-        if (m.paired(i) && m.source(role)==m.source(role+stems::count)) label+="-"+bank;
+        if (m.duplicateOrigin(i)) label+="-"+bank;
         auto item=asset(t.media,label,t.generated);
         item["bank"]=bank;
         item["instrument"]=stems::names[role];
@@ -143,7 +143,7 @@ inline void write(const QString& path,const Snapshot& s,const Progress& progress
     }
     root["mixer"]=QJsonObject{{"visible",m.visible},{"activeMix",m.active},
         {"showOriginalWaveform",m.originalWave},{"matchLoudness",m.match},
-        {"mode",m.side==0 ? "A" : m.side==1 ? "B" : "Custom"},
+        {"mode",m.side==stems::customMode ? QString("Custom") : stems::bankName(m.side)},
         {"customSources",preferred},{"tracks",tracks}};
     progress(dest.fileName());
     config::writeJson(path,root);
@@ -222,18 +222,18 @@ inline Snapshot read(const QString& path,CodecInfo& info,const Locate& locate,co
     m.active=flag(obj,"activeMix");
     m.match=flag(obj,"matchLoudness");
     auto mode=obj["mode"].toString();
-    if (mode!="A" && mode!="B" && mode!="Custom") config::fail("Invalid comparison mode.");
-    m.side=mode=="A" ? 0 : mode=="B" ? 1 : 2;
+    if (mode!="A" && mode!="B" && mode!="C" && mode!="Custom") config::fail("Invalid comparison mode.");
+    m.side=mode=="A" ? 0 : mode=="B" ? 1 : mode=="C" ? 2 : stems::customMode;
     auto custom=obj["customSources"].toObject();
-    for (int i=0;i<stems::count;++i) m.preferred[i]=custom[stems::names[i]]=="B";
+    for (int i=0;i<stems::count;++i) m.preferred[i]=custom[stems::names[i]]=="C" ? 2 : custom[stems::names[i]]=="B";
     auto tracks=obj["tracks"].toArray();
     if (!obj["tracks"].isArray() || tracks.size()>stems::trackCount) config::fail("Invalid track list.");
     for (auto entry : tracks) {
         auto item=entry.toObject();
         auto role=std::find(stems::names.begin(),stems::names.end(),item["instrument"].toString());
         auto bank=item["bank"].toString();
-        if (role==stems::names.end() || (bank!="A" && bank!="B")) config::fail("Unknown instrument or source.");
-        auto& track=m.tracks[size_t(role-stems::names.begin())+(bank=="B" ? stems::count : 0)];
+        if (role==stems::names.end() || (bank!="A" && bank!="B" && bank!="C")) config::fail("Unknown instrument or source.");
+        auto& track=m.tracks[size_t(role-stems::names.begin())+(bank=="C" ? 2 : bank=="B")*stems::count];
         if (track.media.audio) config::fail("Duplicate session track.");
         track.media=stems::validate(resolve(item),s.original,true);
         track.generated=item["source"]=="CueSlice";

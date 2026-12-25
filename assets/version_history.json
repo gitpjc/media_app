@@ -1,5 +1,53 @@
 [
   {
+    "version": "0.34.0",
+    "changedAt": "2026-12-25T23:46:00+11:00",
+    "summary": "Compare three stem sources in the mixer.",
+    "details": "Switch between A, B and C during playback or choose a source per instrument in Custom. Import Moises AI into A, match levels, adjust timing and save all three sources in sessions or export the same selection from each."
+  },
+  {
+    "version": "0.33.0",
+    "changedAt": "2026-12-25T21:44:00+11:00",
+    "summary": "Adaptive Pre-Guard 2 replaces Strings Guitar Guard.",
+    "details": "Choose Adaptive Pre-Guard 2 for Strings to reduce guitar bleed while preserving sustained strings. An additional Mega 53 pass runs only around sustained conflicts. MVSep Mega 53 remains the default. Existing sessions retain their saved audio and model names."
+  },
+  {
+    "version": "0.32.0",
+    "changedAt": "2026-12-25T19:04:00+11:00",
+    "summary": "Try Strings Guitar Guard to reduce lead guitar bleed.",
+    "details": "Choose Strings Guitar Guard in Generate stems to filter MVSep Mega 53 bowed strings using the HTDemucs 6s guitar estimate. This experimental option may also soften string notes. The original Mega 53 setting remains the default and has a separate cache."
+  },
+  {
+    "version": "0.31.0",
+    "changedAt": "2026-12-25T18:42:00+11:00",
+    "summary": "Scroll through a zoomed waveform while selecting audio.",
+    "details": "Hold a selection or its handle near either edge to scroll. Drag farther outside to move faster. All stem tracks follow the same timeline. Move back inside or release the mouse to stop."
+  },
+  {
+    "version": "0.30.1",
+    "changedAt": "2026-12-25T18:22:00+11:00",
+    "summary": "Keep the Save session as details readable when renaming a session.",
+    "details": "The destination preview now has its own space. Long paths wrap and can be scrolled or copied without clipping the folder description or moving the Save button."
+  },
+  {
+    "version": "0.30.0",
+    "changedAt": "2026-12-25T17:57:00+11:00",
+    "summary": "Generate and compare a dedicated Strings stem.",
+    "details": "Strings uses the bowed strings output of MVSep Mega 53 and has its own waveform, solo, mute, level and export options. Generate Keyboards and Strings together with Mega 53 in one pass. Strings can also be imported and saved in sessions. Other instruments remains independent and may contain some of the same sounds."
+  },
+  {
+    "version": "0.29.0",
+    "changedAt": "2026-12-25T16:23:00+11:00",
+    "summary": "Choose MVSep Mega 53 for Keyboards.",
+    "details": "Generate a keyboard stem with the optional local MVSep Mega 53 model. HTDemucs 6s remains the default. The mixer, saved sessions and export records identify the chosen model. Changing Keyboards leaves the guitar track unchanged."
+  },
+  {
+    "version": "0.28.0",
+    "changedAt": "2026-12-25T15:25:00+11:00",
+    "summary": "Generate Keyboards and Other instruments with HTDemucs 6s.",
+    "details": "Choose either stem individually or include both with Select all. Keyboards uses the piano output. Synths and organ may appear in Other instruments."
+  },
+  {
     "version": "0.27.6",
     "changedAt": "2026-12-25T14:32:00+11:00",
     "summary": "Open audio at 71× and keep waveform detail while scrolling.",

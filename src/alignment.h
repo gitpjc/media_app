@@ -57,7 +57,6 @@ inline Estimate correlate(const Media& a,const Media& b,double start,double end,
     return {1000.*best/rate,score};
 }
 
-inline void matchLevels(Track& reference,Track& candidate,std::stop_token stop);
 inline void analyse(Track& candidate,Track* partner,const Media& original,std::stop_token stop) {
     auto& b=candidate.media;
     auto& a=partner ? partner->media : original;
@@ -79,21 +78,29 @@ inline void analyse(Track& candidate,Track* partner,const Media& original,std::s
     candidate.uncertain=delays.empty() || delays.back()-delays.front()>2 ||
         (windows>1 && delays.size()<2);
     candidate.offsetMs=candidate.uncertain ? 0 : delays[delays.size()/2];
-    if (partner && !stop.stop_requested()) matchLevels(*partner,candidate,stop);
+
 }
 
-// Stereo RMS over common time windows. Only attenuate the louder side.
-inline void matchLevels(Track& reference,Track& candidate,std::stop_token stop) {
-    double span=std::min(reference.media.duration,candidate.media.duration);
+// Use the same time windows for every available version of this instrument.
+inline void matchLevels(State& state,int role,std::stop_token stop) {
+    double from=0,until=1e20;
+    std::vector<Track*> group;
+    for (int i=role%count;i<trackCount;i+=count) {
+        auto& t=state.tracks[i];
+        if (!t.media.audio) continue;
+        t.matchGain=1;
+        group.push_back(&t);
+        from=std::max(from,t.offsetMs/1000);
+        until=std::min(until,t.media.duration+t.offsetMs/1000);
+    }
+    if (group.size()<2 || until<=from) return;
+    double span=until-from;
     double window=std::min(8.,span);
     int windows=span<=8 ? 1 : 3;
-    double from=std::max(reference.offsetMs,candidate.offsetMs)/1000;
-    double until=std::min(reference.media.duration+reference.offsetMs/1000,
-                          candidate.media.duration+candidate.offsetMs/1000);
     auto energy=[&](const Track& track) {
         double sum=0;
         for (int i=0;i<windows && !stop.stop_requested();++i) {
-            double at=(span-window)*(0.12+0.38*i);
+            double at=from+(span-window)*(0.12+0.38*i);
             double start=std::max(from,at)-track.offsetMs/1000;
             double end=std::min(until,at+window)-track.offsetMs/1000;
             if (end<=std::max(0.,start)) continue;
@@ -103,11 +110,14 @@ inline void matchLevels(Track& reference,Track& candidate,std::stop_token stop) 
         }
         return sum;
     };
-    double x=energy(reference),y=energy(candidate);
-    reference.matchGain=candidate.matchGain=1;
-    if (std::min(x,y)>1e-5) {
-        reference.matchGain=float(std::min(1.,std::sqrt(y/x)));
-        candidate.matchGain=float(std::min(1.,std::sqrt(x/y)));
+    std::vector<double> levels;
+    double minimum=1e100;
+    for (auto t : group) {
+        double value=energy(*t);
+        levels.push_back(value);
+        if (value>1e-5) minimum=std::min(minimum,value);
     }
+    for (size_t i=0;i<group.size();++i)
+        if (levels[i]>minimum) group[i]->matchGain=float(std::sqrt(minimum/levels[i]));
 }
 }

@@ -585,6 +585,26 @@ int testApp(Window& window, const QString& folder) {
                     firstView->detailStart==firstView->offset && firstView->pan->value()==2000,
                     "Rapid scrolling settles on the latest detailed position");
             practice.grab().save(folder+"/pan-71x.png");
+            auto mouse=[](Timeline* lane,QEvent::Type type,int x){
+                QPointF pos(x,lane->height()/2);
+                QMouseEvent event(type,pos,lane->mapToGlobal(pos),
+                    type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                    type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(lane,&event);
+            };
+            int center=firstView->width()/2;
+            double origin=firstView->at(center);
+            double right=firstView->offset+firstView->visible;
+            mouse(firstView,QEvent::MouseButtonPress,center);
+            mouse(firstView,QEvent::MouseMove,firstView->width()+60);
+            require(waitUntil([&]{return firstView->offset>right;}) && firstView->start==origin &&
+                    firstView->end==firstView->offset+firstView->visible && !firstView->detail.empty(),
+                    "Holding past the right edge selects beyond a full 71x view without moving the anchor");
+            mouse(firstView,QEvent::MouseMove,center);
+            require(!firstView->edgeStep() && firstView->end==firstView->at(center),
+                    "Returning inside stops edge scrolling and positions the selection precisely");
+            mouse(firstView,QEvent::MouseButtonRelease,center);
+            practice.setRange(0,0);
             practice.fit->click();
             auto mixer=practice.mixer;
             require(!mixer->state.visible && !practice.clip(true).mix,"Original recording bypasses mixer");
@@ -626,7 +646,9 @@ int testApp(Window& window, const QString& folder) {
             require(stems::guessRole("Song - Solo Guitars.wav")==0 && stems::guessRole("rhythm_guitar.mp3")==1 &&
                     stems::guessRole("Bass solo-Guitar (Combined)-stem.wav")==stems::combinedGuitar &&
                     stems::guessRole("Bass solo-stem-Guitar (Combined)-clip_SP0.75,ST-1,CT+5.wav")==stems::combinedGuitar &&
-                    stems::guessRole("unknown.wav")==-1,"Match common guitar filenames without guessing unknown roles");
+                    stems::guessRole("Strings.flac")==stems::strings &&
+                    stems::guessRole("Song-stem-Strings-clip.wav")==stems::strings &&
+                    stems::guessRole("unknown.wav")==-1,"Match common instrument filenames without guessing unknown roles");
             bool assigned=false;
             QTimer::singleShot(35,&practice,[&]{
                 auto dialog=practice.findChild<QDialog*>();
@@ -734,6 +756,17 @@ int testApp(Window& window, const QString& folder) {
                     lead.wave->offset==practice.line->offset && lead.wave->detailStart==lead.wave->offset &&
                     mixer->rows[6].wave->detailEnd==practice.line->duration,
                     "Horizontal pan preserves aligned detail on all stem lanes");
+            auto lane=mixer->rows[6].wave;
+            double left=lane->offset;
+            practice.setRange(lane->at(lane->width()/3),lane->duration);
+            mouse(lane,QEvent::MouseButtonPress,lane->x(lane->start));
+            mouse(lane,QEvent::MouseMove,0);
+            require(waitUntil([&]{return lane->offset<left && !firstView->pendingSpan;}) &&
+                    firstView->offset==lane->offset && lead.wave->start==lane->offset && lane->end==lane->duration,
+                    "Dragging a stem handle left scrolls the ruler and all lanes with a fixed end");
+            mouse(lane,QEvent::MouseButtonRelease,0);
+            require(!firstView->edgeStep() && !firstView->selecting(),"Releasing a stem drag stops scrolling");
+            practice.setRange(0.8,1.6);
             practice.fit->click();
             practice.zoomIn->click();
             mixer->showWave->click();
@@ -861,9 +894,12 @@ int testApp(Window& window, const QString& folder) {
             studio.stemCache=settings.filePath("cache");
             const bool useModel=qEnvironmentVariableIsSet("CUESLICE_TEST_LOCAL_ENGINE");
             const bool specialists=!useModel || qEnvironmentVariableIsSet("CUESLICE_TEST_SPECIALISTS");
+            const bool mega=!useModel || qEnvironmentVariableIsSet("CUESLICE_TEST_MEGA");
+            const bool guarded=!useModel || qEnvironmentVariableIsSet("CUESLICE_TEST_STRINGS_GUARD");
+            const QString stringsModel=guarded ? "Adaptive Pre-Guard 2" : "MVSep Mega 53";
             if (!useModel) {
                 // Exercise timing, cache and job handling on calibration PCM without installing a model.
-                studio.engine={"Test PCM","test-fixture",{2,3,4,stems::combinedGuitar},
+                studio.engine={"Test PCM","test-fixture",separation::demucsRoles,
                     [](const QString& dir,const QList<int>& roles,const separation::Models&,std::stop_token,const separation::Progress&){
                         for (int i : roles)
                             if (!QFile::copy(dir+"/input.f32",dir+"/"+stems::labels[i]+".f32"))
@@ -871,17 +907,35 @@ int testApp(Window& window, const QString& folder) {
                     }};
                 studio.engine.alternatives[2]=separation::Model::Guard;
                 studio.engine.alternatives[4]=separation::Model::Kim;
+                studio.engine.alternatives[stems::keyboards]=separation::Model::Mega;
+                studio.engine.alternatives[stems::strings]=separation::Model::StringsGuard;
+                studio.engine.roles.append(stems::strings);
                 studio.updateStemControls();
             }
             require(studio.generateTracks->isEnabled(),"Generation available with a local engine");
-            bool defaults=false, independent=false;
+            const bool hasStrings=studio.engine.roles.contains(stems::strings);
+            bool defaults=false, independent=false, independentKeys=false;
             QTimer::singleShot(40,&studio,[&]{
                 auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 if (!dialog) return;
                 dialog->findChild<QComboBox*>()->setCurrentIndex(1);
                 auto bass=dialog->findChild<QComboBox*>("BassModel");
                 auto vocals=dialog->findChild<QComboBox*>("VocalsModel");
-                defaults=bass && vocals && bass->currentText()=="HTDemucs 6s" && vocals->currentText()=="HTDemucs 6s";
+                auto keys=dialog->findChild<QComboBox*>("KeyboardsModel");
+                auto strings=dialog->findChild<QComboBox*>("StringsModel");
+                defaults=bass && vocals && keys && bass->currentText()=="HTDemucs 6s" &&
+                         vocals->currentText()=="HTDemucs 6s" && keys->currentText()=="HTDemucs 6s";
+                defaults &= strings && strings->currentText()=="MVSep Mega 53";
+                if (guarded && defaults) strings->setCurrentIndex(1);
+                if (mega && defaults) {
+                    keys->setCurrentIndex(1);
+                    independentKeys=keys->currentText()=="MVSep Mega 53" && bass->currentIndex()==0 && vocals->currentIndex()==0;
+                    for (auto button : dialog->findChildren<QPushButton*>())
+                        if (button->text()=="Reset models") button->click();
+                    independentKeys &= keys->currentIndex()==0 && strings->currentText()=="MVSep Mega 53";
+                    keys->setCurrentIndex(1);
+                    if (guarded) strings->setCurrentIndex(1);
+                }
                 if (specialists && defaults) {
                     bass->setCurrentIndex(1);
                     independent=bass->currentText()=="SC Guitar Guard" && vocals->currentIndex()==0;
@@ -892,7 +946,8 @@ int testApp(Window& window, const QString& folder) {
                 dialog->findChild<QPushButton*>("primary")->click();
             });
             studio.generateTracks->trigger();
-            require(defaults && (!specialists || independent),"Independent model dropdowns start on HTDemucs 6s");
+            require(defaults && (!specialists || independent),"Independent model dropdowns retain original defaults");
+            require(!mega || independentKeys,"MVSep Mega 53 changes independently and resets to HTDemucs 6s");
             require(studio.jobProgress && !studio.generateTracks->isEnabled(),"Generation dialog starts one background job");
             QElapsedTimer deadline;
             deadline.start();
@@ -902,13 +957,35 @@ int testApp(Window& window, const QString& folder) {
             }
             result<<studio.status->text()<<Qt::endl;
             auto& state=studio.mixer->state;
-            require(!studio.jobProgress && state.active && state.visible && state.size()==4 &&
+            require(!studio.jobProgress && state.active && state.visible && state.size()==studio.engine.roles.size() &&
+                    state.tracks[stems::keyboards].media.audio && state.tracks[stems::otherInstruments].media.audio &&
                     !state.tracks[0].media.audio && !state.tracks[1].media.audio &&
                     state.tracks[stems::combinedGuitar].media.audio && studio.mixer->picture->isVisible(),
-                    "MP4 separation populates four supported roles without mislabelling guitar");
+                    "MP4 separation populates all supported roles without mislabelling guitar");
+            if (hasStrings) {
+                const auto& strings=state.tracks[stems::strings];
+                require(strings.media.audio && strings.model==stringsModel &&
+                        strings.media.path!=state.tracks[stems::keyboards].media.path,
+                        "Strings model works independently of Keyboards");
+                studio.mixer->rows[stems::strings].solo->click();
+                auto isolated=state.mix();
+                require(isolated && isolated->size()==1 && isolated->front().source.path==strings.media.path,
+                        "Solo plays the dedicated Strings track");
+                studio.mixer->rows[stems::strings].solo->click();
+                auto path=settings.filePath("Strings check/Strings-CueSlice-session.json");
+                sessions::save(path,studio.sessionSnapshot(),true,[](QString){});
+                CodecInfo info;
+                auto restored=sessions::read(path,info,[](QString){return QString();},[](QString){});
+                const auto& savedStrings=restored.mixer.tracks[stems::strings];
+                require(savedStrings.media.path.endsWith("CueSlice-Strings.flac") &&
+                        savedStrings.model==stringsModel && restored.mixer.size()==state.size(),
+                        "Restore Strings in a multi-instrument session");
+            }
             auto generated=state.tracks[2].media;
             require(state.tracks[2].model==(specialists ? "SC Guitar Guard" : "HTDemucs 6s") &&
                     state.tracks[4].model==(specialists ? "Mel-Band RoFormer (Kim)" : "HTDemucs 6s") &&
+                    state.tracks[stems::keyboards].model==(mega ? "MVSep Mega 53" : "HTDemucs 6s") &&
+                    state.tracks[stems::otherInstruments].model=="HTDemucs 6s" &&
                     state.tracks[3].model=="HTDemucs 6s" && state.tracks[7].model=="HTDemucs 6s",
                     "Generated tracks identify their individual models");
             require(generated.rate==44100 && generated.channels==2 && std::abs(generated.duration-3)<0.0001,
@@ -969,8 +1046,10 @@ int testApp(Window& window, const QString& folder) {
             compare.mixer->showControls->click();
             compare.hide();
             compare.mixer->install(state,false);
-            const QStringList expected{"Time On My Hands-stem-Bass.mp3","Time On My Hands-stem-Drums.mp3",
-                "Time On My Hands-stem-Vocals.mp3","Time On My Hands-stem-Guitar (Combined).mp3"};
+            QStringList expected{"Time On My Hands-stem-Bass.mp3","Time On My Hands-stem-Drums.mp3",
+                "Time On My Hands-stem-Vocals.mp3","Time On My Hands-stem-Keyboards.mp3",
+                "Time On My Hands-stem-Other instruments.mp3","Time On My Hands-stem-Guitar (Combined).mp3"};
+            if (hasStrings) expected<<"Time On My Hands-stem-Strings.mp3";
             QStringList shown;
             bool changedFormat=false,flacPreview=false,default320=false;
             QTimer::singleShot(40,&compare,[&]{
@@ -982,10 +1061,10 @@ int testApp(Window& window, const QString& folder) {
                 auto formats=dialog->findChildren<QComboBox*>().last();
                 default320=formats->currentData(Qt::UserRole+1).toInt()==320;
                 formats->setCurrentIndex(formats->findData("flac"));
-                flacPreview=preview->count()==4 && preview->item(3)->text()=="Time On My Hands-stem-Guitar (Combined).flac";
+                flacPreview=preview->count()==expected.size() && preview->item(5)->text()=="Time On My Hands-stem-Guitar (Combined).flac";
                 dialog->grab().save(folder+"/save-stems-flac.png");
                 formats->setCurrentIndex(0);
-                changedFormat=preview->count()==4 && preview->item(0)->text()=="Time On My Hands-stem-Bass.wav";
+                changedFormat=preview->count()==expected.size() && preview->item(0)->text()=="Time On My Hands-stem-Bass.wav";
                 dialog->reject();
             });
             compare.mixer->saveButton->click();
@@ -994,18 +1073,21 @@ int testApp(Window& window, const QString& folder) {
             stems::SaveOptions batch;
             batch.folder=settings.path();
             batch.extension="mp3";
-            for (int i : {2,3,4,stems::combinedGuitar}) batch.individual[i]=true;
+            for (int i : studio.engine.roles) batch.individual[i]=true;
             compare.setRange(0.8,1.6);
             auto fullRecord=compare.stemRecord(batch);
             compare.startExport(compare.stemExports(batch),"Saving test stems",fullRecord);
-            require(waitUntil([&]{return !compare.exporting;}),"Export four individual comparison files");
+            require(waitUntil([&]{return !compare.exporting;}),"Export all individual comparison files");
             auto fullReport=config::read(fullRecord.path);
             auto fullRange=fullReport["exportRange"].toObject();
             auto exported=fullReport["exportedFiles"].toArray();
+            if (hasStrings) require(exported.last().toObject()["model"]==stringsModel,
+                                    "Strings export identifies the selected model");
             require(exported.first().toObject()["model"]==state.tracks[2].model &&
+                    exported[3].toObject()["model"]==state.tracks[stems::keyboards].model &&
                     fullReport["mixer"].toObject()["tracks"].toObject()["Vocals"].toObject()["model"]==state.tracks[4].model,
                     "Export JSON records models on files and mixer tracks");
-            require(fullRecord.path.endsWith("Time On My Hands-stem.json") && exported.size()==4 &&
+            require(fullRecord.path.endsWith("Time On My Hands-stem.json") && exported.size()==expected.size() &&
                     fullRange["scope"]=="entireRecording" && fullRange["startSeconds"].toDouble()==0 &&
                     fullRange["endSeconds"].toDouble()==compare.media.duration &&
                     fullReport["selection"].toObject()["startSeconds"].toDouble()==0.8,
@@ -1140,7 +1222,7 @@ int testApp(Window& window, const QString& folder) {
             require(std::abs(ab.clip(false).mix->front().gain-0.5)<0.02 &&
                     ab.prepareExport(Scope::Selection).clip.mix->front().gain==1,"Loudness match only affects listening");
             m->rows[bass].source->click();
-            require(m->state.side==2 && m->state.selected(bass) && m->state.selected(3),"Custom mix keeps other A roles");
+            require(m->state.side==stems::customMode && m->state.selected(bass) && m->state.selected(3),"Custom mix keeps other A roles");
             bool allSources=false;
             QTimer::singleShot(30,&ab,[&]{
                 auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -1167,7 +1249,60 @@ int testApp(Window& window, const QString& folder) {
             require(waitUntil([&]{return !ab.exporting;}),"Save A and B together");
             for (const auto& job : allJobs)
                 require(std::abs(inspect(job.path).duration-1.3)<0.0001,"Same duration for all exported clips");
+            auto beforeThird=m->state;
+            require(m->findChild<QPushButton*>("sourceC")->isHidden(),"Hide C for two-source comparisons");
+            QTimer::singleShot(30,&ab,[&]{
+                auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto bank=dialog->findChild<QComboBox*>();
+                bank->setCurrentIndex(3);
+                dialog->findChildren<QLineEdit*>("stemPath")[2]->setText(late);
+                dialog->findChild<QPushButton*>("primary")->click();
+            });
+            ab.importTracks->trigger();
+            int third=bass+stems::count;
+            require(m->state.size()==5,"Five tracks after inserting comparison");
+            require(m->state.tracks[2].model=="Moises AI","Moises model label on A");
+            require(QFileInfo(m->state.tracks[bass].media.path)==QFileInfo(noise) &&
+                    QFileInfo(m->state.tracks[third].media.path)==QFileInfo(early),"Retain both earlier sources");
+            require(waitUntil([&]{return m->findChild<QPushButton*>("sourceC")->isVisible();}),
+                    "Display C for three sources");
+            require(m->state.tracks[2].matchGain<0.55 && m->state.tracks[bass].matchGain<0.55 &&
+                    m->state.tracks[third].matchGain==1,"Match three versions to the quietest recording");
+            m->findChild<QPushButton*>("sourceC")->click();
+            require(m->state.side==2 && m->state.mix()->size()==1 &&
+                    QFileInfo(m->state.mix()->front().source.path)==QFileInfo(early),"Source C follows solo");
+            auto threeSave=combinedSave;
+            threeSave.individual[third]=true;
+            threeSave.individual[3]=false;
+            threeSave.individual[bass+1]=false;
+            auto threeJobs=ab.stemExports(threeSave);
+            require(threeJobs.size()==3 && threeJobs[0].path!=threeJobs[2].path,
+                    "Three separate exports for one instrument");
+            auto abcPath=settings.filePath("ABC/Comparison-CueSlice-session.json");
+            sessions::save(abcPath,ab.sessionSnapshot(),true,[](QString){});
+            CodecInfo abcInfo;
+            auto abc=sessions::read(abcPath,abcInfo,[](QString){return QString();},[](QString){});
+            require(abc.mixer.side==2 && abc.mixer.size()==5 && abc.mixer.selected(third) &&
+                    abc.mixer.tracks[2].model=="Moises AI","Restore source C and all three models");
+            m->rows[third].source->click();
+            require(m->state.side==stems::customMode && m->state.selected(third) &&
+                    m->state.selected(third+1),"Custom selects a third source");
+            auto customPath=settings.filePath("CustomABC/Comparison-CueSlice-session.json");
+            sessions::save(customPath,ab.sessionSnapshot(),true,[](QString){});
+            auto customABC=sessions::read(customPath,abcInfo,[](QString){return QString();},[](QString){});
+            require(customABC.mixer.side==stems::customMode && customABC.mixer.selected(third) &&
+                    !customABC.mixer.selected(bass),"Restore Custom mix with C selected");
+            ab.grab().save(folder+"/compare-abc.png");
+            m->compare(0);
             ab.volume=0.f;
+            ab.start(true);
+            auto abcRun=ab.run;
+            require(waitUntil([&]{return ab.position>0.45;}),"Three-way loop plays");
+            m->findChild<QPushButton*>("sourceC")->click();
+            require(ab.run==abcRun && ab.playing && m->state.side==2,"Switch to C without resetting transport");
+            ab.pause();
+            m->install(beforeThird,false);
             ab.start(true);
             int transport=ab.run;
             require(waitUntil([&]{return ab.position>0.45;}),"A/B loop plays");
@@ -1206,7 +1341,7 @@ int testApp(Window& window, const QString& folder) {
             eight.tracks[4].model="Mel-Band RoFormer (Kim)";
             eight.tracks[7].model="HTDemucs 6s";
             m->install(eight,false);
-            require(waitUntil([&]{ return !m->rows.back().wave->peaks.empty(); }),"Eight mixer lanes ready");
+            require(waitUntil([&]{ return !m->rows[stems::count+stems::combinedGuitar].wave->peaks.empty(); }),"Eight mixer lanes ready");
             m->rows[2].solo->click();
             for (bool dark : {true,false}) {
                 ab.theme->setChecked(dark);
@@ -1249,11 +1384,34 @@ int testApp(Window& window, const QString& folder) {
             ab.setDrilling(true);
             auto expectedMix=m->state.exportSettings();
             auto expectedPractice=ab.currentConfiguration();
+            bool readableSessionPreview=false;
             auto chooseSession=[&](QString title){
                 QTimer::singleShot(30,&ab,[&,title]{
                     auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                     if (!dialog) return;
                     auto fields=dialog->findChildren<QLineEdit*>();
+                    auto details=dialog->findChild<QLabel*>("sessionDetails");
+                    auto preview=dialog->findChild<QPlainTextEdit*>();
+                    auto save=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+                    const auto parent=QDir::cleanPath(qApp->applicationDirPath()+"/../Sessions/00 - Moises AI Songs/08 - Love To Love");
+                    fields[1]->setText(QDir::toNativeSeparators(QDir(parent).exists() ? parent : settings.path()));
+                    fields[0]->clear();
+                    const int initialY=save->mapTo(dialog,QPoint()).y();
+                    const bool invalid=!save->isEnabled();
+                    fields[0]->setText("08 - Love To Lovex");
+                    QCoreApplication::processEvents();
+                    dialog->grab().save(folder+"/save-session-renamed.png");
+                    const bool fits=preview->verticalScrollBar()->maximum()==0 && save->isEnabled() &&
+                        preview->toPlainText().endsWith("08 - Love To Lovex-CueSlice-session.json");
+                    fields[0]->setText(QString(200,'W'));
+                    QCoreApplication::processEvents();
+                    dialog->grab().save(folder+"/save-session-long.png");
+                    result<<"Preview "<<invalid<<" "<<fits<<" "<<details->height()<<" "<<details->sizeHint().height()
+                          <<" "<<preview->horizontalScrollBar()->maximum()<<" "<<preview->verticalScrollBar()->maximum()
+                          <<" "<<initialY<<" "<<save->mapTo(dialog,QPoint()).y()<<Qt::endl;
+                    readableSessionPreview=invalid && fits && details->height()>=details->sizeHint().height() &&
+                        preview->horizontalScrollBar()->maximum()==0 && preview->verticalScrollBar()->maximum()>0 &&
+                        save->mapTo(dialog,QPoint()).y()==initialY;
                     fields[0]->setText(title);
                     fields[1]->setText(settings.path());
                     dialog->grab().save(folder+"/save-session.png");
@@ -1262,6 +1420,7 @@ int testApp(Window& window, const QString& folder) {
             };
             chooseSession("Practice");
             ab.saveSessionAction->trigger();
+            require(readableSessionPreview,"Renaming wraps long paths without clipping session details or shifting Save");
             auto saved=ab.sessionPath;
             require(saved.endsWith("Practice (CueSlice Session)/Practice-CueSlice-session.json") && QFileInfo::exists(saved),
                     "First session save creates a dedicated folder with a JSON file");
@@ -1296,7 +1455,7 @@ int testApp(Window& window, const QString& folder) {
             require(ab.sessionPath==moved && ab.currentConfiguration()==expectedPractice && ab.position==1.3 &&
                     ab.line->offset==0.8 && ab.line->visible==1.2 && !ab.playing && ab.drilling &&
                     ab.drill.audiblePass==2,"Restore moved session with selection, playhead, zoom and paused drill");
-            require(m->state.exportSettings()==expectedMix && m->state.match && m->state.side==2 &&
+            require(m->state.exportSettings()==expectedMix && m->state.match && m->state.side==stems::customMode &&
                     m->state.tracks[bass].media.path.startsWith(settings.filePath("Relocated/")) &&
                     m->state.tracks[2].media.duration==3,"Restore custom sources, alignment, levels and full tracks");
             chooseSession("Portable (CueSlice Session)");

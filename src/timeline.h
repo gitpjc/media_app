@@ -2,6 +2,7 @@
 #include "media.h"
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <QTimer>
@@ -58,6 +59,14 @@ public:
         });
         boundaryTimer.setSingleShot(true);
         connect(&boundaryTimer,&QTimer::timeout,this,[this]{ update(); });
+        edgeTimer.setInterval(30);
+        connect(&edgeTimer,&QTimer::timeout,this,[this]{
+            if (!dragSource || !zoomed()) { edgeTimer.stop(); return; }
+            if (pendingSpan) return;
+            const double left=qBound(0.,offset+scrollStep*visible,duration-visible);
+            if (left==offset) { edgeTimer.stop(); return; }
+            panTo(left);
+        });
     }
     void showBoundary(bool first) {
         editingStart=first;
@@ -85,6 +94,7 @@ public:
             pan->setSingleStep(std::max(1,pan->pageStep()/10));
             pan->setValue(qRound(offset*1000));
         }
+        if (dragSource && edgeTimer.isActive()) dragSource->extendSelection();
         update();
     }
     void zoom(double factor,double focus) {
@@ -223,15 +233,42 @@ public:
             p.drawText(tag,Qt::AlignCenter,text);
         }
     }
+    bool selecting() const { return dragSource && dragSource->dragging; }
+    double edgeStep() const { return edgeTimer.isActive() ? scrollStep : 0.; }
+    void cancelSelectionDrag() {
+        edgeTimer.stop();
+        dragSource=nullptr;
+    }
 private:
-    int pressed = 0;
+    // The master owns scrolling so every lane advances with the same decoded view.
+    QPointer<Timeline> dragSource;
+    QTimer edgeTimer;
+    double scrollStep=0;
+    int pressed=0, dragX=0;
     double anchor = 0;
     bool dragging = false;
+    Timeline* rulerTimeline() { return master ? master : this; }
+    void extendSelection() {
+        auto target=rulerTimeline();
+        double fraction=qBound(0.,(dragX-18.)/(width()-36),1.);
+        double t=target->offset+fraction*target->visible;
+        select(std::min(anchor,t),std::max(anchor,t));
+    }
+    bool event(QEvent* e) override {
+        if (e->type()==QEvent::UngrabMouse || e->type()==QEvent::WindowDeactivate || e->type()==QEvent::Hide) {
+            auto target=rulerTimeline();
+            if (target->dragSource==this) target->cancelSelectionDrag();
+        }
+        return QWidget::event(e);
+    }
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button()!=Qt::LeftButton) return;
         if (!duration) { open(); return; }
         if (e->position().y()<ruler()) return;
-        pressed = qRound(e->position().x());
+        auto target=rulerTimeline();
+        target->cancelSelectionDrag();
+        target->dragSource=this;
+        dragX=pressed=qRound(e->position().x());
         anchor = at(pressed);
         dragging = false;
         if (end>start && std::abs(pressed-x(start))<7) { anchor=end; dragging=true; }
@@ -242,12 +279,23 @@ private:
         int px = qRound(e->position().x());
         bool handle = end>start && (std::abs(px-x(start))<7 || std::abs(px-x(end))<7);
         setCursor(e->position().y()<ruler() ? Qt::ArrowCursor : handle ? Qt::SizeHorCursor : Qt::CrossCursor);
-        if (!pressed || !(e->buttons() & Qt::LeftButton)) return;
+        auto target=rulerTimeline();
+        if (target->dragSource!=this) return;
+        if (!(e->buttons() & Qt::LeftButton)) { target->cancelSelectionDrag(); return; }
         if (std::abs(px-pressed)>2) dragging=true;
-        if (dragging) select(std::min(anchor,at(px)),std::max(anchor,at(px)));
+        if (!dragging) return;
+        dragX=px;
+        extendSelection();
+        // Start just inside the waveform, including on a maximised window.
+        int edge=px<28 ? px-28 : std::max(0,px-(width()-28));
+        if (!edge || !target->zoomed()) { target->edgeTimer.stop(); return; }
+        target->scrollStep=qBound(-0.06,edge*0.00075,0.06);
+        if (!target->edgeTimer.isActive()) target->edgeTimer.start();
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
-        if (pressed && !dragging) seek(at(qRound(e->position().x())));
-        pressed=0;
+        auto target=rulerTimeline();
+        if (e->button()!=Qt::LeftButton || target->dragSource!=this) return;
+        target->cancelSelectionDrag();
+        if (!dragging) seek(at(qRound(e->position().x())));
     }
 };

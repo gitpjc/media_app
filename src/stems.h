@@ -9,14 +9,17 @@
 
 namespace stems {
 inline constexpr int combinedGuitar=7;
-inline constexpr int bass=2, vocals=4;
-inline constexpr int count=8;
-inline constexpr int trackCount=count*2;
+inline constexpr int bass=2, drums=3, vocals=4, keyboards=5, otherInstruments=6;
+inline constexpr int strings=8;
+inline constexpr int count=9;
+inline constexpr int banks=3, customMode=banks, trackCount=count*banks;
+inline QString bankName(int bank) { return QString(QChar('A'+bank)); }
+inline int rowIndex(int row) { return row/banks+(row%banks)*count; }
 inline const std::array<QString,count> names{
-    "Guitar (Lead)","Guitar (Rhythm)","Bass","Drums","Vocals","Keyboards","Other instruments","Guitar (Combined)"
+    "Guitar (Lead)","Guitar (Rhythm)","Bass","Drums","Vocals","Keyboards","Other instruments","Guitar (Combined)","Strings"
 };
 inline const std::array<QString,count> labels{
-    "Guitar-Lead","Guitar-Rhythm","Bass","Drums","Vocals","Keyboards","Other-Instruments","Guitar-Combined"
+    "Guitar-Lead","Guitar-Rhythm","Bass","Drums","Vocals","Keyboards","Other-Instruments","Guitar-Combined","Strings"
 };
 struct Track {
     Media media;
@@ -61,7 +64,7 @@ struct ExportLimits {
 };
 struct State {
     std::array<Track,trackCount> tracks{};
-    int side=0; // 0 = A, 1 = B, 2 = individually chosen sources
+    int side=0; // 0 = A, 1 = B, 2 = C, 3 = Custom
     std::array<int,count> preferred{};
     bool match=false;
     bool visible=false, originalWave=true, active=false;
@@ -69,20 +72,32 @@ struct State {
         for (int i=0;i<count;++i) if (tracks[i+bank*count].media.audio) return true;
         return false;
     }
-    bool paired(int i) const { return tracks[i%count].media.audio && tracks[i%count+count].media.audio; }
+    int first(int role,int skip=-1) const {
+        for (int k=role%count;k<trackCount;k+=count)
+            if (k!=skip && tracks[k].media.audio) return k;
+        return -1;
+    }
+    bool paired(int i) const { return tracks[i].media.audio && first(i,i)>=0; }
+    bool duplicateOrigin(int i) const {
+        for (int k=i%count;k<trackCount;k+=count)
+            if (k!=i && tracks[k].media.audio && tracks[k].generated==tracks[i].generated) return true;
+        return false;
+    }
     QString source(int i) const {
         return tracks[i].generated ? "CueSlice" : "Imported";
     }
     QString label(int i) const {
         QString result=names[i%count];
-        if (has(1)) {
+        if (has(1) || has(2)) {
             result+=" - "+source(i);
-            if (paired(i) && source(i%count)==source(i%count+count)) result+=i<count ? " A" : " B";
+            if (has(2) || duplicateOrigin(i)) result+=" "+bankName(i/count);
         }
         return result;
     }
     bool selected(int i) const {
-        return side==2 ? (!paired(i) || preferred[i%count]==i/count) : i/count==side;
+        if (side!=customMode) return i/count==side;
+        int choice=i%count+preferred[i%count]*count;
+        return i==(tracks[choice].media.audio ? choice : first(i));
     }
     int size() const {
         int n=0;
@@ -110,7 +125,7 @@ struct State {
             const auto& t=tracks[i];
             if (!t.media.audio) continue;
             QJsonObject track{
-                {"source",source(i)},{"offsetMs",t.offsetMs},{"selected",selected(i)},
+                {"bank",bankName(i/count)},{"source",source(i)},{"offsetMs",t.offsetMs},{"selected",selected(i)},
                 {"levelPercent",t.level},{"solo",t.solo},{"mute",t.mute}};
             if (!t.model.isEmpty()) track["model"]=t.model;
             settings.insert(label(i),track);

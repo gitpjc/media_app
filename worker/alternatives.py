@@ -71,16 +71,51 @@ def kim_vocals():
     return model.eval()
 
 
-def predict(model, device, audio, path, progress, bass=False):
-    # Eight-second windows with 75% overlap, matching the listening trials.
+def mega_model(roles):
+    from bs_roformer import BSRoformer
+
+    config = (MODELS / "mega.yaml").read_bytes()
+    if hashlib.sha256(config).hexdigest() != "7e198062a251587088adb91215a4f44ab59e67bd62fcc805cf54d6e7dfc51103":
+        raise ValueError("Unexpected Mega 53 configuration.")
+    cfg = yaml.safe_load(config.decode().replace("!!python/tuple", ""))
+    names = cfg["training"]["instruments"]
+    # The general Keys output already includes organ. Summing overlapping
+    # specialist outputs would double notes shared by multiple estimates.
+    # Mega's broad "strings" output also includes plucked electric guitar.
+    outputs = {"Keyboards": "keys", "Strings": "bowed_strings"}
+    heads = {names.index(outputs[role]): i for i, role in enumerate(roles)}
+    path = MODELS / "mega.ckpt"
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f":
+            raise ValueError("Unexpected Mega 53 checkpoint.")
+    # Map the release on CPU. Only materialise the shared network and requested heads.
+    state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    selected = {}
+    for key, value in state.items():
+        if key.startswith("mask_estimators."):
+            _, index, suffix = key.split(".", 2)
+            if int(index) not in heads:
+                continue
+            key = f"mask_estimators.{heads[int(index)]}.{suffix}"
+        selected[key] = value
+    params = cfg["model"]
+    params["num_stems"] = len(heads)
+    model = BSRoformer(**params)
+    model.load_state_dict(selected)
+    return model.eval()
+
+
+def predict(model, device, audio, paths, progress, bass=False, *, refinement=False):
+    # The adaptive strings pass uses 50% overlap. All other passes use 75%.
     size = 352800
-    hop = size // 4
+    hop = size // 2 if refinement else size // 4
     window = np.hanning(size).astype("f")[:, None]
     sums = np.zeros_like(window)
-    accum = np.zeros((size, 2), "f")
+    accum = np.zeros((size, len(paths), 2), "f")
     offsets = range(-size // 2, len(audio), hop)
     model.to(device)
-    with open(path, "wb") as out:
+    with ExitStack() as stack:
+        files = [stack.enter_context(open(path, "wb")) for path in paths]
         for step, offset in enumerate(offsets):
             progress(step / len(offsets))
             left, right = max(0, offset), min(len(audio), offset + size)
@@ -91,35 +126,45 @@ def predict(model, device, audio, path, progress, bass=False):
             )
             batch = torch.from_numpy(block.T.copy())[None].to(device)
             if bass:
-                estimate = model(batch, active_stem_ids=[model.sources.index("bass")])[
-                    0, 0
-                ]
+                estimate = model(batch, active_stem_ids=[model.sources.index("bass")])[0]
             else:
                 estimate = model(batch)[0]
-            samples = estimate.T.cpu().numpy()
+            if estimate.ndim == 2:
+                estimate = estimate.unsqueeze(0)
+            samples = estimate.permute(2, 0, 1).cpu().numpy()
             if samples.shape != accum.shape or not np.isfinite(samples).all():
                 raise ValueError("Invalid specialist output.")
-            accum += samples * window
+            accum += samples * window[:, None]
             sums += window
             if offset >= 0:
                 count = min(hop, len(audio) - offset)
-                (accum[:count] / sums[:count]).tofile(out)
+                for i, out in enumerate(files):
+                    (accum[:count, i] / sums[:count]).tofile(out)
             for buf in (accum, sums):
                 buf[:-hop] = buf[hop:]
                 buf[-hop:] = 0
 
 
-def run(engine, device, audio, roles, guard, kim):
+def run(engine, device, audio, roles, guard, kim, mega, guard_strings=False):
     standard = [
         role
         for role in roles
-        if not ((guard and role == "Bass") or (kim and role == "Vocals"))
+        if not ((guard and role == "Bass") or (kim and role == "Vocals") or role in mega)
     ]
-    # Even a bass-only request needs a guitar estimate for bleed detection.
-    if guard and "Guitar-Combined" not in standard:
+    # Both guards can share one guitar estimate, even without a guitar export.
+    if guard_strings and Path("Strings.wav").is_file():
+        mega = [role for role in mega if role != "Strings"]
+    if (guard or guard_strings) and "Guitar-Combined" not in standard and not Path("Guitar-Combined.wav").is_file():
         standard.append("Guitar-Combined")
-    stages = int(bool(standard)) + 3 * guard + kim
+    stages = int(bool(standard)) + 3 * guard + kim + bool(mega) + guard_strings
     stage = 0
+
+    def pcm(name):
+        # CueSlice's private cache uses a fixed 44-byte header and stereo float32.
+        cache = Path(name + ".wav")
+        if cache.is_file():
+            return np.memmap(cache, mode="r", dtype="<f4", offset=44).reshape(audio.shape)
+        return np.memmap(name + ".f32", mode="r", dtype="<f4").reshape(audio.shape)
 
     def begin(label):
         nonlocal stage
@@ -168,11 +213,8 @@ def run(engine, device, audio, roles, guard, kim):
             engine.separate(model, device, audio, ["Bass"], [out], progress)
         del model
         progress = begin("SC-Former Small")
-        predict(sc_former(), device, audio, "sc.f32", progress, bass=True)
+        predict(sc_former(), device, audio, ["sc.f32"], progress, bass=True)
         progress = begin("SC Guitar Guard")
-
-        def pcm(name):
-            return np.memmap(name + ".f32", mode="r", dtype="<f4").reshape(audio.shape)
 
         with open("Bass.f32", "wb") as out:
             bass_guard.render(
@@ -181,4 +223,23 @@ def run(engine, device, audio, roles, guard, kim):
 
     if kim:
         progress = begin("Mel-Band RoFormer (Kim)")
-        predict(kim_vocals(), device, audio, "Vocals.f32", progress)
+        predict(kim_vocals(), device, audio, ["Vocals.f32"], progress)
+
+    if mega:
+        progress = begin("MVSep Mega 53 · " + " + ".join(mega))
+        paths = ["bowed.f32" if guard_strings and role == "Strings" else role + ".f32" for role in mega]
+        predict(mega_model(mega), device, audio, paths, progress)
+
+    if guard_strings:
+        import strings_guard
+
+        progress = begin("Adaptive Pre-Guard 2")
+        model = None
+
+        def refine(samples, path, report):
+            nonlocal model
+            if model is None:
+                model = mega_model(["Strings"])
+            predict(model, device, samples, [path], report, refinement=True)
+
+        strings_guard.run(audio, progress, refine)

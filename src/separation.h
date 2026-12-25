@@ -5,10 +5,17 @@
 #include <QtWidgets>
 
 namespace separation {
-enum class Model { Demucs, Guard, Kim };
+inline const QList<int> demucsRoles{stems::combinedGuitar,stems::bass,stems::drums,
+                                    stems::vocals,stems::keyboards,stems::otherInstruments};
+enum class Model { Demucs, Guard, Kim, Mega, StringsGuard };
+inline Model defaultModel(int role) {
+    return role==stems::strings ? Model::Mega : Model::Demucs;
+}
 inline QString modelName(Model model) {
     if (model==Model::Guard) return "SC Guitar Guard";
     if (model==Model::Kim) return "Mel-Band RoFormer (Kim)";
+    if (model==Model::Mega) return "MVSep Mega 53";
+    if (model==Model::StringsGuard) return "Adaptive Pre-Guard 2";
     return "HTDemucs 6s";
 }
 using Models=std::array<Model,stems::count>;
@@ -17,6 +24,7 @@ struct Request {
     double start=0,end=0;
     QList<int> roles;
     Models models{};
+    int bank=0;
     bool partial() const { return start>0 || end<source.duration; }
     QString span() const {
         return partial() ? stamp(start)+" – "+stamp(end) : QString("Entire recording");
@@ -24,7 +32,7 @@ struct Request {
 };
 
 inline bool choose(QWidget* owner,Request& request,double start,double end,const QList<int>& available,
-                   const Models& alternatives) {
+                   const Models& alternatives,const stems::State& mixer) {
     QDialog dialog(owner);
     dialog.setWindowTitle("Generate stems");
     auto layout=new QVBoxLayout(&dialog);
@@ -60,28 +68,31 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     instruments->setColumnStretch(1,1);
     std::array<QComboBox*,stems::count> choices{};
     int index=0;
-    for (int i : {stems::combinedGuitar,2,3,4,0,1,5,6}) {
+    auto roles=demucsRoles;
+    roles.insert(roles.indexOf(stems::otherInstruments),stems::strings);
+    for (int i : roles+QList<int>{0,1}) {
         auto b=new StemCheckBox(stems::names[i]);
         boxes[i]=b;
         b->setEnabled(available.contains(i));
         if (!b->isEnabled()) b->setToolTip("This instrument is unavailable with the installed model.");
-        if (index<4) {
+        if (index<roles.size()) {
             instruments->addWidget(b,index+1,0);
-            if (i==stems::bass || i==stems::vocals) {
+            if (i==stems::bass || i==stems::vocals || i==stems::keyboards || i==stems::strings) {
                 auto box=choices[i]=new QComboBox;
                 box->setObjectName(stems::labels[i]+"Model");
                 box->setAccessibleName(stems::names[i]+" separation model");
-                box->addItem(modelName(Model::Demucs));
+                box->addItem(modelName(defaultModel(i)));
                 if (alternatives[i]!=Model::Demucs) box->addItem(modelName(alternatives[i]));
-                else box->setToolTip("Only HTDemucs 6s is installed for this instrument.");
+                else box->setToolTip("No alternative model is installed for this instrument.");
                 box->setEnabled(b->isEnabled() && box->count()>1);
                 instruments->addWidget(box,index+1,1);
             } else {
-                auto label=new QLabel(modelName(Model::Demucs));
+                auto label=new QLabel(modelName(defaultModel(i)));
+                label->setEnabled(b->isEnabled());
                 label->setIndent(10);
                 instruments->addWidget(label,index+1,1);
             }
-        } else instruments->addWidget(b,index/2+3,index%2);
+        } else instruments->addWidget(b,roles.size()+1,i);
         ++index;
         QObject::connect(b,&QCheckBox::toggled,&dialog,changed);
     }
@@ -98,6 +109,17 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     QObject::connect(reset,&QPushButton::clicked,&dialog,[&]{
         for (auto box : choices) if (box) box->setCurrentIndex(0);
     });
+    if (mixer.size()) {
+        auto destination=new QComboBox;
+        destination->setAccessibleName("Mixer destination");
+        for (int bank=0;bank<stems::banks;++bank)
+            destination->addItem("Generate into source "+stems::bankName(bank));
+        for (int i=0;i<stems::count;++i)
+            if (mixer.tracks[i].model=="Moises AI") request.bank=mixer.has(1) && !mixer.has(2) ? 2 : 1;
+        destination->setCurrentIndex(request.bank);
+        QObject::connect(destination,&QComboBox::currentIndexChanged,&dialog,[&](int bank){request.bank=bank;});
+        layout->addWidget(destination);
+    }
     auto note=new QLabel;
     note->setTextFormat(Qt::PlainText);
     note->setMinimumWidth(440);
@@ -105,9 +127,18 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     auto explain=[&]{
         QString scope=range->currentIndex() ? "New stems are silent outside the selected range." :
                                               "New stems cover the entire original recording.";
-        note->setText(scope+"\nCombined guitar includes lead and rhythm together.\nLocal processing  ·  Full precision  ·  GPU or CPU");
+        const QString keys=choices[stems::keyboards]->currentIndex()==1
+            ? "Mega 53 extracts keyboards, including organ."
+            : "HTDemucs uses the piano stem for Keyboards.";
+        const QString strings=choices[stems::strings]->currentIndex()==1
+            ? "Experimental guitar reduction uses Mega 53 and HTDemucs 6s. Some string notes may sound softer."
+            : "Strings targets bowed instruments. Some sounds may also appear in Guitar or Other instruments.";
+        note->setText(scope+"\n"+keys+"\n"+strings+
+                            "\nLocal processing  ·  Full precision  ·  GPU or CPU");
     };
     QObject::connect(range,&QComboBox::currentIndexChanged,&dialog,explain);
+    QObject::connect(choices[stems::keyboards],&QComboBox::currentIndexChanged,&dialog,explain);
+    QObject::connect(choices[stems::strings],&QComboBox::currentIndexChanged,&dialog,explain);
     explain();
     layout->addWidget(note);
     layout->addWidget(buttons);
@@ -118,7 +149,7 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     request.end=range->currentIndex() ? end : request.source.duration;
     for (int i : available) if (boxes[i]->isChecked()) {
         request.roles.append(i);
-        if (choices[i] && choices[i]->currentIndex()==1) request.models[i]=alternatives[i];
+        request.models[i]=choices[i] && choices[i]->currentIndex()==1 ? alternatives[i] : defaultModel(i);
     }
     return !request.roles.isEmpty();
 }

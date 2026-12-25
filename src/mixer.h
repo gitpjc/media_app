@@ -49,6 +49,7 @@ class Mixer : public QSplitter {
     QWidget* empty=new QWidget;
     QWidget* comparison=new QWidget;
     QPushButton *aButton=new Rounded<QPushButton>("A"), *bButton=new Rounded<QPushButton>("B");
+    QPushButton *cButton=new Rounded<QPushButton>("C");
     QPushButton *custom=new Rounded<QPushButton>("Custom"), *timing=new Rounded<QPushButton>("Timing…");
     QCheckBox* match=new StemCheckBox("Match loudness");
     QLabel* hint=new QLabel;
@@ -127,37 +128,45 @@ class Mixer : public QSplitter {
         active->setChecked(state.active);
         showWave->setChecked(state.originalWave);
         sourceLabel->setText(state.active ? "" : "Listening");
-        bool both=state.has(0) && state.has(1);
+        bool comparing=int(state.has(0))+state.has(1)+state.has(2)>1;
         comparison->setVisible(state.visible && n>0);
         bool pairs=false;
         for (int i=0;i<stems::count;++i) pairs|=state.paired(i);
-        for (auto b : {aButton,bButton,custom}) b->setVisible(both);
-        aButton->setChecked(state.active && state.side==0);
-        bButton->setChecked(state.active && state.side==1);
-        custom->setChecked(state.active && state.side==2);
+        QPushButton* buttons[]={aButton,bButton,cButton};
+        for (int bank=0;bank<banks;++bank) {
+            auto button=buttons[bank];
+            button->setVisible(comparing && state.has(bank));
+            button->setChecked(state.active && state.side==bank);
+            QString bankTitle;
+            for (int i=bank*stems::count;i<(bank+1)*stems::count;++i) {
+                const auto& track=state.tracks[i];
+                if (!track.media.audio) continue;
+                auto text=track.model.isEmpty() ? state.source(i) : track.model;
+                if (bankTitle.isEmpty()) bankTitle=text;
+                else if (bankTitle!=text) { bankTitle="Mixed"; break; }
+            }
+            auto captionText=button->fontMetrics().elidedText(bankTitle,Qt::ElideRight,144);
+            button->setText(bankName(bank)+"   "+captionText);
+            button->setToolTip(bankTitle);
+        }
+        custom->setVisible(comparing);
+        custom->setChecked(state.active && state.side==customMode);
         match->setVisible(pairs);
         match->setChecked(state.match);
         timing->setText("Timing…");
-        hint->setText(both ? "Choose a source per instrument for a custom mix" :
+        hint->setText(comparing ? "Choose a source per instrument for a custom mix" :
                              "Choose Stems → Import existing stems… to compare another source");
         bool anySolo=false;
         for (auto& t : state.tracks) anySolo|=t.solo && t.media.audio;
         bool audible=false;
-        bool generated=false,imported=false;
-        for (int i=0;i<stems::count;++i) if (state.tracks[i].media.audio) {
-            if (state.tracks[i].generated) generated=true;
-            else imported=true;
-        }
-        aButton->setText(generated && !imported ? "A   CueSlice" : "A   Primary");
-        bButton->setText("B   Imported");
         for (int i=0;i<trackCount;++i) {
             const auto& t=state.tracks[i];
             auto& r=rows[i];
             r.strip->setVisible(t.media.audio);
             if (!t.media.audio) continue;
             if (t.uncertain) timing->setText("Check timing…");
-            r.source->setVisible(both);
-            r.origin->setVisible(!both);
+            r.source->setVisible(comparing);
+            r.origin->setVisible(!comparing);
             if (refreshLabels) {
                 r.model->setText(t.generated && t.model.isEmpty() ? "Model not recorded" : t.model);
                 r.model->setVisible(!r.model->text().isEmpty());
@@ -172,8 +181,7 @@ class Mixer : public QSplitter {
             }
             r.source->setChecked(state.active && state.selected(i));
             auto sourceName=state.source(i);
-            if (both && imported && !t.generated)
-                sourceName+=i<stems::count ? " A" : " B";
+            if (state.has(2) || state.duplicateOrigin(i)) sourceName=bankName(i/stems::count)+"   "+sourceName;
             r.source->setText(sourceName);
             r.source->setAccessibleName(names[i%stems::count]+" "+sourceName);
             r.source->setToolTip(QString("Use this source in the custom mix  ·  %1 ms").arg(t.offsetMs));
@@ -237,7 +245,7 @@ public:
         auto compareLayout=new QHBoxLayout(comparison);
         compareLayout->setContentsMargins(10,2,6,2);
         compareLayout->setSpacing(8);
-        for (auto b : {aButton,bButton,custom}) {
+        for (auto b : {aButton,bButton,cButton,custom}) {
             b->setCheckable(true);
             b->setMinimumWidth(b==custom ? 80 : 106);
             compareLayout->addWidget(b);
@@ -246,10 +254,12 @@ public:
         bButton->setObjectName("sourceB");
         connect(aButton,&QPushButton::clicked,this,[this]{ compare(0); });
         connect(bButton,&QPushButton::clicked,this,[this]{ compare(1); });
-        connect(custom,&QPushButton::clicked,this,[this]{ compare(2); });
+        cButton->setObjectName("sourceC");
+        connect(cButton,&QPushButton::clicked,this,[this]{ compare(2); });
+        connect(custom,&QPushButton::clicked,this,[this]{ compare(customMode); });
         compareLayout->addWidget(match);
         match->setObjectName("matchLoudness");
-        match->setToolTip("Reduce the louder track in each pair during playback only. Exports keep the original levels.");
+        match->setToolTip("Match each instrument to its quietest source during playback only. Exports keep the original levels.");
         connect(match,&QCheckBox::clicked,this,[this](bool checked){state.match=checked; changed();});
         hint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         compareLayout->addWidget(hint,1);
@@ -343,17 +353,16 @@ public:
         prompt->addWidget(importButton);
         prompt->addStretch();
         lanes->addWidget(empty);
-        const char* colors[stems::count]={"#51e1bf","#63bafa","#c599fc","#efb861","#fa927c","#70d6ea","#bdce82","#51e1bf"};
+        const char* colors[stems::count]={"#51e1bf","#63bafa","#c599fc","#efb861","#fa927c","#70d6ea","#bdce82","#51e1bf","#f29bce"};
         for (int row=0;row<trackCount;++row) {
-            int role=row/2;
-            int i=role+(row%2)*stems::count;
+            int role=row/banks;
+            int i=rowIndex(row);
             auto& r=rows[i];
-            if (row%2==0) {
+            if (row%banks==0) {
                 auto pair=new QVBoxLayout;
                 pair->setSpacing(1);
                 lanes->addLayout(pair);
-                pair->addWidget(r.strip,1);
-                pair->addWidget(rows[role+stems::count].strip,1);
+                for (int k=role;k<trackCount;k+=stems::count) pair->addWidget(rows[k].strip,1);
             }
             r.strip->setObjectName("instrument");
             auto strip=new QHBoxLayout(r.strip);
@@ -376,15 +385,15 @@ public:
             instrument->addWidget(r.model);
             instrument->addWidget(r.origin);
             r.source->setAutoExclusive(false);
-            r.source->setObjectName(i<stems::count ? "sourceA" : "sourceB");
+            r.source->setObjectName("source"+bankName(i/stems::count));
             r.source->setCursor(Qt::PointingHandCursor);
             instrument->addWidget(r.source);
             instrument->addStretch();
             box->addLayout(instrument,1);
             connect(r.source,&QRadioButton::clicked,this,[this,i]{
-                if (state.side!=2) state.preferred.fill(state.side);
+                if (state.side!=customMode) state.preferred.fill(state.side);
                 state.preferred[i%stems::count]=i/stems::count;
-                compare(2);
+                compare(customMode);
             });
             auto buttons=new QVBoxLayout;
             buttons->setSpacing(3);
@@ -403,11 +412,12 @@ public:
                     (solo ? t.solo : t.mute)=on;
                     if (on) (solo ? t.mute : t.solo)=false;
                     if (solo && on && !state.selected(i)) {
-                        if (state.side==2) state.preferred[i%stems::count]=i/stems::count;
+                        if (state.side==customMode) state.preferred[i%stems::count]=i/stems::count;
                         else state.side=i/stems::count;
                     }
-                    if (state.paired(i)) {
-                        auto& partner=state.tracks[(i+stems::count)%trackCount];
+                    for (int k=i%stems::count;k<trackCount;k+=stems::count) {
+                        auto& partner=state.tracks[k];
+                        if (k==i || !partner.media.audio) continue;
                         partner.solo=t.solo;
                         if (solo && on) partner.mute=false;
                     }
@@ -455,7 +465,8 @@ public:
         changed();
     }
     void compare(int side) {
-        if (!state.has(0) || !state.has(1)) return;
+        if (side<0 || side>customMode || (side!=customMode && (!state.has(side) ||
+            int(state.has(0))+state.has(1)+state.has(2)<2))) return;
         state.side=side;
         listen(true);
     }
@@ -471,13 +482,13 @@ public:
         for (int i=0;i<trackCount;++i) {
             const auto& t=state.tracks[i];
             if (!t.media.audio) continue;
-            int row=i%stems::count,col=i<stems::count ? 1 : 2;
+            int row=i%stems::count,col=1+i/stems::count;
             if (!grid->itemAtPosition(row,0)) grid->addWidget(new QLabel(names[row]),row,0);
             auto edit=edits[i]=new QDoubleSpinBox;
             edit->setRange(-10000,10000);
             edit->setDecimals(3);
             edit->setKeyboardTracking(false);
-            edit->setPrefix(QString(i<stems::count ? "A   " : "B   ")+(t.uncertain ? "Check   " : ""));
+            edit->setPrefix(bankName(i/stems::count)+"   "+(t.uncertain ? "Check   " : ""));
             edit->setSuffix(" ms");
             edit->setValue(t.offsetMs);
             edit->setAccessibleName(state.label(i)+" timing");

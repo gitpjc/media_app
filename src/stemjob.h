@@ -36,7 +36,7 @@ inline Engine localEngine() {
     Engine engine;
     engine.name="HTDemucs 6s  ·  Full precision  ·  Local GPU or CPU";
     engine.revision="htdemucs-5c90dfd2-34c22ccb-fp32-ola75-v1";
-    engine.roles={stems::combinedGuitar,2,3,4};
+    engine.roles=demucsRoles;
     auto installed=[&](QStringList files) {
         if (!QFileInfo(app+"/alternatives.py").isFile()) return false;
         for (const auto& file : files)
@@ -47,6 +47,12 @@ inline Engine localEngine() {
         QFileInfo(app+"/bass_guard.py").isFile()) engine.alternatives[stems::bass]=Model::Guard;
     if (installed({"mel.ckpt","mel.py","attend.py","rotary_embedding_torch.py"}))
         engine.alternatives[stems::vocals]=Model::Kim;
+    if (installed({"mega.ckpt","mega.yaml","bs_roformer.py","attend.py","rotary_embedding_torch.py"})) {
+        engine.alternatives[stems::keyboards]=Model::Mega;
+        engine.roles.append(stems::strings);
+        if (QFileInfo(app+"/strings_guard.py").isFile())
+            engine.alternatives[stems::strings]=Model::StringsGuard;
+    }
     engine.run=[app,python,worker](const QString& folder,const QList<int>& roles,const Models& models,
                                    std::stop_token stop,const Progress& report){
         WorkerProcess process;
@@ -62,6 +68,8 @@ inline Engine localEngine() {
             auto arg=stems::labels[role];
             if (models[role]==Model::Guard) arg+=":guard";
             if (models[role]==Model::Kim) arg+=":kim";
+            if (models[role]==Model::Mega) arg+=":mega";
+            if (models[role]==Model::StringsGuard) arg+=":guard";
             args<<arg;
         }
         process.start(python,args,QIODevice::ReadOnly);
@@ -155,7 +163,8 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
         frame(req.end)<=frame(req.start)) stems::error("Choose an available instrument and range.");
     for (int i : req.roles) {
         if (i<0 || i>=stems::count || !engine.roles.contains(i)) stems::error("Instrument unavailable.");
-        if (req.models[i]!=Model::Demucs && req.models[i]!=engine.alternatives[i])
+        if (req.models[i]!=defaultModel(i) &&
+            (engine.alternatives[i]==Model::Demucs || req.models[i]!=engine.alternatives[i]))
             stems::error("The selected model is unavailable.");
     }
     if (frame(req.source.duration)*frameBytes>0xffffffffLL-36)
@@ -169,16 +178,21 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
     auto revision=[&](Model model) {
         if (model==Model::Guard) return engine.revision+"-sc-34e1d657-ft-e57c48e6-guard-v1";
         if (model==Model::Kim) return QString("mel-kim-87201f4d-ola75-v1");
+        if (model==Model::Mega) return QString("mega53-c6282089-keys-v1");
+        if (model==Model::StringsGuard) return QString("mega53-c6282089-strings-ht6s-adaptive-v2");
         return engine.revision;
+    };
+    auto folderFor=[&](Model model) {
+        auto key=model==Model::Demucs ? base : QString::fromLatin1(
+            QCryptographicHash::hash((base+":"+revision(model)).toUtf8(),QCryptographicHash::Sha256).toHex());
+        return root+"/"+key;
     };
     QMap<Model,QString> folders;
     std::vector<std::unique_ptr<QLockFile>> locks;
     for (int i : req.roles) {
         auto model=req.models[i];
         if (folders.contains(model)) continue;
-        auto key=model==Model::Demucs ? base : QString::fromLatin1(
-            QCryptographicHash::hash((base+":"+revision(model)).toUtf8(),QCryptographicHash::Sha256).toHex());
-        auto folder=root+"/"+key;
+        auto folder=folderFor(model);
         if (QFileInfo(root).isSymLink() || QFileInfo(folder).isSymLink() || !QDir().mkpath(folder))
             stems::error("Cannot create the stem cache.");
         locks.push_back(std::make_unique<QLockFile>(folder+".lock"));
@@ -203,6 +217,8 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
     auto length=frame(segment.end)-frame(segment.start);
     QStorageInfo storage(root);
     int extra=missing.contains(stems::bass) && req.models[stems::bass]==Model::Guard ? 3 : 0;
+    bool guardStrings=missing.contains(stems::strings) && req.models[stems::strings]==Model::StringsGuard;
+    if (guardStrings) extra+=4; // Guitar, bowed strings and two refinement buffers.
     qint64 estimate=frameBytes*(length*(missing.size()+1+extra)+frame(req.source.duration)*missing.size());
     if (storage.isValid() && storage.bytesAvailable()<estimate+64*1024*1024)
         stems::error("Not enough free space for the requested stems.");
@@ -216,6 +232,20 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
     checkCancel(stop);
     if (!raw.size() || !raw.resize(length*frameBytes) || !raw.flush()) stems::error("Cannot prepare the selected audio.");
     raw.close();
+    // A partial cache lacks context outside the selected range. Only reuse full tracks.
+    if (guardStrings && !req.partial()) {
+        for (int role : {stems::combinedGuitar,stems::strings}) {
+            auto path=cachePath(folderFor(defaultModel(role)),role);
+            QFileInfo file(path);
+            if (!file.isFile() || file.isSymLink() || QFileInfo(file.absolutePath()).isSymLink() ||
+                file.size()!=44+length*frameBytes) continue;
+            auto input=stems::validate(path,req.source);
+            if (input.rate==rate && input.channels==2 && input.bitDepth==32 &&
+                !QFile::copy(path,work.filePath(stems::labels[role]+".wav")))
+                stems::error("Cannot stage cached guitar reduction inputs.");
+            checkCancel(stop);
+        }
+    }
     engine.run(work.path(),missing,req.models,stop,report);
     checkCancel(stop);
     if (QFileInfo(req.source.path).lastModified()!=modified) stems::error("The recording changed during processing.");
