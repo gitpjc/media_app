@@ -9,6 +9,7 @@
 
 namespace stems {
 inline constexpr int combinedGuitar=7;
+inline constexpr int bass=2, vocals=4;
 inline constexpr int count=8;
 inline constexpr int trackCount=count*2;
 inline const std::array<QString,count> names{
@@ -25,6 +26,7 @@ struct Track {
     float matchGain=1;
     bool uncertain=false;
     bool generated=false;
+    QString model;
 };
 
 // The original recording and the actual stem can have different rates
@@ -107,9 +109,11 @@ struct State {
         for (int i=0;i<trackCount;++i) {
             const auto& t=tracks[i];
             if (!t.media.audio) continue;
-            settings.insert(label(i),QJsonObject{
+            QJsonObject track{
                 {"source",source(i)},{"offsetMs",t.offsetMs},{"selected",selected(i)},
-                {"levelPercent",t.level},{"solo",t.solo},{"mute",t.mute}});
+                {"levelPercent",t.level},{"solo",t.solo},{"mute",t.mute}};
+            if (!t.model.isEmpty()) track["model"]=t.model;
+            settings.insert(label(i),track);
         }
         return {{"tracks",settings},{"visible",visible},{"showOriginalWaveform",originalWave},{"activeMix",active}};
     }

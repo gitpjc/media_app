@@ -31,7 +31,8 @@ public:
     Peaks peaks, detail;
     double offset = 0, visible = 0;
     double pendingLeft = 0, pendingSpan = 0;
-    std::function<void()> prepareZoom;
+    static constexpr double openingZoom=71;
+    std::function<void(bool)> prepareZoom;
     double detailStart = 0, detailEnd = 0;
     QScrollBar* pan = new QScrollBar(Qt::Horizontal,this);
     std::function<void()> viewChanged;
@@ -53,7 +54,7 @@ public:
         pan->setObjectName("wavePan");
         pan->setAccessibleName("Pan waveform");
         connect(pan,&QScrollBar::valueChanged,this,[this](int value){
-            if (pan->maximum()) setView(value*(duration-visible)/pan->maximum(),visible);
+            if (pan->maximum()) panTo(value*(duration-visible)/pan->maximum());
         });
         boundaryTimer.setSingleShot(true);
         connect(&boundaryTimer,&QTimer::timeout,this,[this]{ update(); });
@@ -66,7 +67,7 @@ public:
     }
     int ruler() const { return video ? height() - 96 : 0; }
     bool zoomed() const { return visible < duration; }
-    double minimumSpan() const { return std::min(duration,0.05); }
+    double minimumSpan() const { return std::min(duration,qBound(0.001,duration/openingZoom,0.05)); }
     bool containsTime(double t) const { return t>=offset && t<=offset+visible+1e-9; }
     void setView(double left,double seconds) {
         applyView(left,seconds);
@@ -94,15 +95,21 @@ public:
         if (seconds==span) return;
         if (focus<left || focus>left+span) focus=left+span/2;
         left=qBound(0.,focus-(focus-left)*seconds/span,duration-seconds);
+        requestView(left,seconds,false);
+    }
+    void panTo(double left) {
+        requestView(qBound(0.,left,duration-visible),visible,true);
+    }
+    void requestView(double left,double seconds,bool scrolling) {
         // Avoid stretching a single overview peak across multiple pixels.
         if (prepareZoom && seconds<duration && seconds*peaks.size()<duration*(width()-36)) {
             pendingLeft=left;
             pendingSpan=seconds;
-            prepareZoom();
+            prepareZoom(scrolling);
         } else setView(left,seconds);
     }
     void reveal(double t) {
-        if (zoomed() && !containsTime(t)) setView(t-visible/2,visible);
+        if (zoomed() && !containsTime(t)) panTo(t-visible/2);
     }
     int x(double t) const {
         return 18 + qRound((width()-36)*qBound(-1.,(t-offset)/visible,2.));
@@ -179,7 +186,8 @@ public:
             if (dim) upcoming.setAlpha(90);
         }
         int playX=x(cursor);
-        for (int i=0; !bins.empty() && i<span; ++i) {
+        bool waiting=zoomed() && detail.empty() && step<1;
+        for (int i=0; !waiting && !bins.empty() && i<span; ++i) {
             size_t begin=size_t(first+i*step);
             size_t limit=std::min(bins.size(),size_t(std::ceil(first+(i+1)*step)));
             Peak peak;

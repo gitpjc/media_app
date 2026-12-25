@@ -128,6 +128,7 @@ public:
     std::atomic<bool> pendingFrame{false};
     std::jthread player, scan, video, exporter, detailScan;
     int viewId = 0;
+    bool panInProgress=false;
     double cachedViewSpan = 0;
     int generation = 0, run = 0;
     bool playing = false, selectionOnly = false, exporting = false;
@@ -258,11 +259,19 @@ public:
         zoomIn->setToolTip("Zoom in");
         fit->setToolTip("Fit the entire waveform");
         line->viewChanged=[this]{ updateWaveView(); };
-        line->prepareZoom=[this]{
+        line->prepareZoom=[this](bool scrolling){
+            // The scrollbar keeps moving while one decode runs. Retain only
+            // its newest destination instead of restarting for every pixel.
+            if (scrolling && panInProgress) return;
+            if (scrolling && detailCovers(line->pendingLeft)) {
+                line->setView(line->pendingLeft,line->visible);
+                return;
+            }
+            panInProgress=scrolling;
             ++viewId;
             cachedViewSpan=0;
             detailScan.request_stop();
-            detailDelay.start(25);
+            detailDelay.start(scrolling ? 0 : 25);
             zoomIn->setEnabled(line->pendingSpan>line->minimumSpan());
             zoomOut->setEnabled(true);
             fit->setEnabled(true);
@@ -702,7 +711,9 @@ public:
             QWidget#mixBar QLabel,QWidget#mixBar QCheckBox,QFrame#instrument QWidget { background:transparent; }
             QWidget#mixBar QPushButton { padding:4px 9px; }
             QWidget#mixBar QPushButton#listenMode { min-width:68px; font-weight:600; }
-            QFrame#instrument QPushButton { padding:0; min-height:18px; }
+            QFrame#instrument QPushButton {
+                padding:0; min-height:22px; font-weight:bold; alternate-background-color:%6;
+            }
             QFrame#instrument QPushButton:checked { background:%5; color:%2; }
             QWidget#compareBar QPushButton { padding:3px 8px; }
             QFrame#instrument QRadioButton { font-size:9pt; spacing:5px; padding:0; }
@@ -791,29 +802,32 @@ public:
             fitField(box,text+box->suffix());
         }
     }
+    bool detailCovers(double left) const {
+        if (line->visible!=cachedViewSpan) return false;
+        auto covers=[&](const Timeline* wave) {
+            return !wave->detail.empty() && left>=wave->detailStart &&
+                   left+line->visible<=wave->detailEnd+1e-9;
+        };
+        if (!covers(line)) return false;
+        if (mixer->state.visible) {
+            for (int i=0;i<stems::trackCount;++i)
+                if (mixer->state.tracks[i].media.audio && !covers(mixer->rows[i].wave)) return false;
+        }
+        return true;
+    }
     void updateWaveView() {
+        panInProgress=false;
         line->pendingSpan=0;
         mixer->viewChanged();
         bool audio=media.audio && !line->video;
         updateZoomControls();
-        if (audio && playing && line->zoomed() && line->visible==cachedViewSpan) {
-            auto coversView=[this](const Timeline* wave) {
-                return !wave->detail.empty() && line->offset>=wave->detailStart &&
-                       line->offset+line->visible<=wave->detailEnd;
-            };
-            bool cached=coversView(line);
-            if (mixer->state.visible) {
-                for (int i=0;cached && i<stems::trackCount;++i)
-                    if (mixer->state.tracks[i].media.audio) cached=coversView(mixer->rows[i].wave);
-            }
-            if (cached) return;
-        }
+        if (audio && line->zoomed() && detailCovers(line->offset)) return;
         ++viewId;
         detailScan.request_stop();
         detailDelay.stop();
         line->detail.clear();
         for (auto& row : mixer->rows) row.wave->detail.clear();
-        if (audio && line->zoomed()) detailDelay.start(playing ? 0 : 75);
+        if (audio && line->zoomed()) detailDelay.start(playing || line->peaks.empty() ? 0 : 75);
     }
     void updateZoomControls() {
         bool audio=media.audio && !line->video;
@@ -861,6 +875,16 @@ public:
                     }
                     cachedViewSpan=seconds;
                     if (line->pendingSpan) {
+                        if (panInProgress && line->pendingLeft!=left) {
+                            // Show a complete intermediate frame without moving
+                            // the thumb back from the user's latest position.
+                            line->offset=left;
+                            line->update();
+                            mixer->sync();
+                            detailDelay.start(0);
+                            return;
+                        }
+                        panInProgress=false;
                         line->applyView(left,seconds);
                         mixer->viewChanged();
                         updateZoomControls();
@@ -869,7 +893,8 @@ public:
             } catch (const std::exception& e) {
                 QMetaObject::invokeMethod(this,[this,id,error=QString::fromUtf8(e.what())]{
                     if (viewId==id) {
-                        line->pendingSpan=0;
+                        panInProgress=false;
+                        line->applyView(line->offset,line->visible);
                         updateZoomControls();
                         status->setText(error);
                     }
@@ -936,7 +961,7 @@ public:
         if (playing && line->zoomed() && !line->pendingSpan && line->containsTime(line->cursor) &&
             !line->containsTime(t) && !line->pan->isSliderDown()) {
             double left=qBound(0.,t-line->visible*0.1,media.duration-line->visible);
-            line->setView(left,line->visible);
+            line->panTo(left);
         }
         line->cursor = t;
         mixer->sync();
@@ -1131,8 +1156,8 @@ public:
         s.original=media;
         s.mixer=mixer->state;
         s.position=position.load();
-        s.offset=line->offset;
-        s.span=line->visible;
+        s.offset=line->pendingSpan ? line->pendingLeft : line->offset;
+        s.span=line->pendingSpan ? line->pendingSpan : line->visible;
         s.scroll=mixer->list->verticalScrollBar()->value();
         s.split=mixer->sizes();
         if (drilling) {
@@ -1299,7 +1324,9 @@ public:
         line->video=media.video;
         line->cursor=0;
         clock->setText(stamp(0));
-        line->setView(0,media.duration);
+        line->detail.clear();
+        line->applyView(isConfig ? settings.start : 0,
+                        media.video || isSession ? media.duration : media.duration/Timeline::openingZoom);
         line->image={};
         line->peaks.clear();
         mixer->install(restored.mixer,media.video);
@@ -1404,7 +1431,7 @@ public:
     void generateStems() {
         if (!generateTracks->isEnabled()) return;
         separation::Request req{media};
-        if (!separation::choose(this,req,line->start,line->end,engine.roles,engine.name)) return;
+        if (!separation::choose(this,req,line->start,line->end,engine.roles,engine.alternatives)) return;
         QStringList replaced;
         for (int i : req.roles) if (mixer->state.tracks[i].media.audio) replaced<<stems::names[i];
         if (req.roles.contains(stems::combinedGuitar)) {
@@ -1468,6 +1495,7 @@ public:
                 for (int i : req.roles) {
                     next.tracks[i]={result.outputs[i]};
                     next.tracks[i].generated=true;
+                    next.tracks[i].model=separation::modelName(req.models[i]);
                     next.tracks[i+stems::count].solo=false;
                     if (next.paired(i)) {
                         next.tracks[i].matchGain=prior.tracks[i].matchGain;
@@ -1498,7 +1526,7 @@ public:
             if (t.media.audio && dest==QFileInfo(t.media.path)) return true;
         return false;
     }
-    struct ExportRequest { Clip clip; QString path; };
+    struct ExportRequest { Clip clip; QString path,model; };
     ExportRequest prepareExport(Scope scope,QString label={}) const {
         bool whole=scope==Scope::EntireFile;
         bool apply=effects->isChecked();
@@ -1543,6 +1571,7 @@ public:
                     c.media.channels=std::max(c.media.channels,part.source.channels);
             } else {
                 const auto& track=mixer->state.tracks[i].media;
+                job.model=mixer->state.tracks[i].model;
                 c.media.channels=track.channels;
                 c.mix=std::make_shared<Mix>(Mix{{track,1.f,mixer->state.tracks[i].offsetMs/1000}});
             }
@@ -1608,7 +1637,9 @@ public:
     }
     void exportAudioVideo(Scope scope) {
         if (exporting || !media.duration || (scope==Scope::Selection && !save->isEnabled())) return;
-        auto [c,suggested]=prepareExport(scope);
+        auto job=prepareExport(scope);
+        auto& c=job.clip;
+        const auto& suggested=job.path;
         bool whole=scope==Scope::EntireFile;
         auto filters=exportFilters(suggested);
         QString title=whole ? "Save entire file" : "Save selection";
@@ -1655,6 +1686,7 @@ public:
                         QJsonObject output{{"fileName",file.fileName()},
                             {"createdAtLocal",localTime(file.lastModified())},
                             {"sampleRateHz",job.clip.media.rate}};
+                        if (!job.model.isEmpty()) output["model"]=job.model;
                         if (file.suffix()=="mp3") output["bitrateKbps"]=job.clip.mp3Kbps;
                         else output["bitDepth"]=job.clip.exportBits;
                         files.append(output);

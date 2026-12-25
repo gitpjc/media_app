@@ -132,6 +132,7 @@ inline void write(const QString& path,const Snapshot& s,const Progress& progress
         item["bank"]=bank;
         item["instrument"]=stems::names[role];
         item["source"]=m.source(i);
+        if (!t.model.isEmpty()) item["model"]=t.model;
         item["levelPercent"]=t.level;
         item["solo"]=t.solo;
         item["mute"]=t.mute;
@@ -236,6 +237,7 @@ inline Snapshot read(const QString& path,CodecInfo& info,const Locate& locate,co
         if (track.media.audio) config::fail("Duplicate session track.");
         track.media=stems::validate(resolve(item),s.original,true);
         track.generated=item["source"]=="CueSlice";
+        track.model=item["model"].toString().simplified().left(80);
         track.level=integer(item,"levelPercent",0,100);
         track.solo=flag(item,"solo");
         track.mute=flag(item,"mute");

@@ -1,4 +1,4 @@
-"""Offline, one-job HTDemucs 6s worker for CueSlice. No model downloads."""
+"""Offline, one-job CueSlice worker. No model downloads."""
 from contextlib import ExitStack
 import hashlib
 from fractions import Fraction
@@ -15,11 +15,11 @@ def report(percent, message):
     print(percent, message, flush=True)
 
 
-def load_checkpoint():
+def load_checkpoint(weight=None, digest=None):
     # The upstream package contains Python class metadata. Only deserialize
     # the exact bundled Meta checkpoint after hashing the same open handle.
-    with WEIGHT.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != SHA256:
+    with (weight or WEIGHT).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != (digest or SHA256):
             raise RuntimeError("HTDemucs checkpoint failed verification.")
         stream.seek(0)
         with torch.serialization.safe_globals([HTDemucs, Fraction]):
@@ -45,7 +45,7 @@ def normalisation(audio):
     return mean, max(scale, rms * 1.e-4, 1.e-9), rms
 
 
-def separate(model, device, audio, roles, files):
+def separate(model, device, audio, roles, files, progress=None):
     # One forward pass always estimates all six outputs. Selecting fewer
     # instruments only changes which channels we retain after inference.
     indexes = [model.sources.index(SOURCES[name]) for name in roles]
@@ -66,7 +66,10 @@ def separate(model, device, audio, roles, files):
     for step, offset in enumerate(offsets):
         percent = 12 + int(83 * step / len(offsets))
         if percent != last_percent:
-            report(percent, f"Separating on {label} ({step+1}/{len(offsets)})")
+            if progress:
+                progress(step / len(offsets))
+            else:
+                report(percent, f"Separating on {label} ({step+1}/{len(offsets)})")
             last_percent = percent
         left, right = max(0, offset), min(length, offset + width)
         valid = slice(left - offset, right - offset)
@@ -91,20 +94,28 @@ def separate(model, device, audio, roles, files):
 
 
 def main(roles):
+    guard = "Bass:guard" in roles
+    kim = "Vocals:kim" in roles
+    roles = [{"Bass:guard": "Bass", "Vocals:kim": "Vocals"}.get(role, role) for role in roles]
     if not roles or len(set(roles)) != len(roles) or not set(roles).issubset(SOURCES):
         raise ValueError("Invalid instrument selection.")
     torch.set_num_threads(min(6, torch.get_num_threads()))
     torch.manual_seed(0)
-    report(9, "Checking local HTDemucs 6s weights…")
     audio = np.memmap("input.f32", dtype="<f4", mode="r").reshape(-1, 2)
     with torch.inference_mode():
-        model = load_checkpoint()
         devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
+        if guard or kim:
+            sys.path.insert(0, str(ROOT))
+            import alternatives
         for device in devices:
             try:
-                with ExitStack() as stack:
-                    files = [stack.enter_context(open(role + ".f32", "wb")) for role in roles]
-                    separate(model, device, audio, roles, files)
+                if guard or kim:
+                    alternatives.run(sys.modules[__name__], device, audio, roles, guard, kim)
+                else:
+                    report(9, "Checking local HTDemucs 6s weights…")
+                    with ExitStack() as stack:
+                        files = [stack.enter_context(open(role + ".f32", "wb")) for role in roles]
+                        separate(load_checkpoint(), device, audio, roles, files)
                 report(96, f"Finished on {device.upper()}")
                 return
             except RuntimeError as error:
@@ -112,9 +123,7 @@ def main(roles):
                     raise
                 print(f"GPU unavailable: {error}", file=sys.stderr)
                 report(10, "GPU unavailable. Retrying on CPU…")
-            del model
             torch.cuda.empty_cache()
-            model = load_checkpoint()
 
 
 if __name__ == "__main__":

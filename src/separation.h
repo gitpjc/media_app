@@ -5,10 +5,18 @@
 #include <QtWidgets>
 
 namespace separation {
+enum class Model { Demucs, Guard, Kim };
+inline QString modelName(Model model) {
+    if (model==Model::Guard) return "SC Guitar Guard";
+    if (model==Model::Kim) return "Mel-Band RoFormer (Kim)";
+    return "HTDemucs 6s";
+}
+using Models=std::array<Model,stems::count>;
 struct Request {
     Media source;
     double start=0,end=0;
     QList<int> roles;
+    Models models{};
     bool partial() const { return start>0 || end<source.duration; }
     QString span() const {
         return partial() ? stamp(start)+" – "+stamp(end) : QString("Entire recording");
@@ -16,7 +24,7 @@ struct Request {
 };
 
 inline bool choose(QWidget* owner,Request& request,double start,double end,const QList<int>& available,
-                   const QString& engine) {
+                   const Models& alternatives) {
     QDialog dialog(owner);
     dialog.setWindowTitle("Generate stems");
     auto layout=new QVBoxLayout(&dialog);
@@ -47,13 +55,33 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     auto changed=[&]{
         run->setEnabled(std::any_of(available.begin(),available.end(),[&](int i){return boxes[i]->isChecked();}));
     };
+    instruments->addWidget(new QLabel("<b>Instrument</b>"),0,0);
+    instruments->addWidget(new QLabel("<b>Separation model</b>"),0,1);
+    instruments->setColumnStretch(1,1);
+    std::array<QComboBox*,stems::count> choices{};
     int index=0;
     for (int i : {stems::combinedGuitar,2,3,4,0,1,5,6}) {
         auto b=new StemCheckBox(stems::names[i]);
         boxes[i]=b;
         b->setEnabled(available.contains(i));
         if (!b->isEnabled()) b->setToolTip("This instrument is unavailable with the installed model.");
-        instruments->addWidget(b,index/2,index%2);
+        if (index<4) {
+            instruments->addWidget(b,index+1,0);
+            if (i==stems::bass || i==stems::vocals) {
+                auto box=choices[i]=new QComboBox;
+                box->setObjectName(stems::labels[i]+"Model");
+                box->setAccessibleName(stems::names[i]+" separation model");
+                box->addItem(modelName(Model::Demucs));
+                if (alternatives[i]!=Model::Demucs) box->addItem(modelName(alternatives[i]));
+                else box->setToolTip("Only HTDemucs 6s is installed for this instrument.");
+                box->setEnabled(b->isEnabled() && box->count()>1);
+                instruments->addWidget(box,index+1,1);
+            } else {
+                auto label=new QLabel(modelName(Model::Demucs));
+                label->setIndent(10);
+                instruments->addWidget(label,index+1,1);
+            }
+        } else instruments->addWidget(b,index/2+3,index%2);
         ++index;
         QObject::connect(b,&QCheckBox::toggled,&dialog,changed);
     }
@@ -65,6 +93,11 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     }
     actions->addStretch();
     layout->addLayout(actions);
+    auto reset=new Rounded<QPushButton>("Reset models");
+    actions->addWidget(reset);
+    QObject::connect(reset,&QPushButton::clicked,&dialog,[&]{
+        for (auto box : choices) if (box) box->setCurrentIndex(0);
+    });
     auto note=new QLabel;
     note->setTextFormat(Qt::PlainText);
     note->setMinimumWidth(440);
@@ -72,7 +105,7 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     auto explain=[&]{
         QString scope=range->currentIndex() ? "New stems are silent outside the selected range." :
                                               "New stems cover the entire original recording.";
-        note->setText(engine+"\n"+scope+"\nCombined guitar includes lead and rhythm together.");
+        note->setText(scope+"\nCombined guitar includes lead and rhythm together.\nLocal processing  ·  Full precision  ·  GPU or CPU");
     };
     QObject::connect(range,&QComboBox::currentIndexChanged,&dialog,explain);
     explain();
@@ -83,7 +116,10 @@ inline bool choose(QWidget* owner,Request& request,double start,double end,const
     if (dialog.exec()!=QDialog::Accepted) return false;
     request.start=range->currentIndex() ? start : 0;
     request.end=range->currentIndex() ? end : request.source.duration;
-    for (int i : available) if (boxes[i]->isChecked()) request.roles.append(i);
+    for (int i : available) if (boxes[i]->isChecked()) {
+        request.roles.append(i);
+        if (choices[i] && choices[i]->currentIndex()==1) request.models[i]=alternatives[i];
+    }
     return !request.roles.isEmpty();
 }
 
@@ -99,11 +135,11 @@ inline void manage(QWidget* parent,const QString& root,const stems::State& state
     auto list=new QTreeWidget;
     list->setStyleSheet("QTreeWidget::item {padding:6px;} QHeaderView::section {padding:6px;}");
     list->setRootIsDecorated(false);
-    list->setHeaderLabels({"Recording","Range","Stems","Size","Status"});
+    list->setHeaderLabels({"Recording","Range","Stems","Size","Status","Model"});
     list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list->setMinimumSize(730,240);
     list->header()->setSectionResizeMode(0,QHeaderView::Stretch);
-    for (int i=1;i<5;++i) list->header()->setSectionResizeMode(i,QHeaderView::ResizeToContents);
+    for (int i=1;i<6;++i) list->header()->setSectionResizeMode(i,QHeaderView::ResizeToContents);
     layout->addWidget(list);
     auto message=new QLabel;
     layout->addWidget(message);
@@ -133,7 +169,8 @@ inline void manage(QWidget* parent,const QString& root,const stems::State& state
             }
             total+=size;
             auto item=new QTreeWidgetItem(list,{meta["name"].toString(),meta["range"].toString(),
-                QString::number(n),QLocale().formattedDataSize(size),used ? "In use" : "Cached"});
+                QString::number(n),QLocale().formattedDataSize(size),used ? "In use" : "Cached",
+                meta["model"].toString(modelName(Model::Demucs))});
             item->setData(0,Qt::UserRole,folder);
             if (used) item->setFlags(item->flags() & ~Qt::ItemIsSelectable);
         }

@@ -1,9 +1,51 @@
 [
   {
+    "version": "0.27.6",
+    "changedAt": "2026-12-25T14:32:00+11:00",
+    "summary": "Open audio at 71× and keep waveform detail while scrolling.",
+    "details": "New audio files start at 71×. Saved sessions retain their own zoom and position. Horizontal scrolling keeps the detailed waveforms and ruler together while the next section loads."
+  },
+  {
+    "version": "0.27.5",
+    "changedAt": "2026-12-25T14:24:00+11:00",
+    "summary": "Narrow the S and M buttons in the Stem Mixer.",
+    "details": "Reduce the button width from 54 to 28 pixels and use an S/M heading. The extra space goes to the waveforms while the level sliders keep their width."
+  },
+  {
+    "version": "0.27.4",
+    "changedAt": "2026-12-25T14:21:00+11:00",
+    "summary": "Make Solo and Mute easier to spot in the Stem Mixer.",
+    "details": "Use bold S and M labels with stronger outlines in both themes. Hover over either button to see the full action and instrument name."
+  },
+  {
+    "version": "0.27.3",
+    "changedAt": "2026-12-25T14:17:00+11:00",
+    "summary": "Fit the collapsed mixer to the loaded stem names.",
+    "details": "With Show controls off, the label column follows the longest track name. Longer model names wrap and the extra space goes to the aligned waveforms."
+  },
+  {
+    "version": "0.27.2",
+    "changedAt": "2026-12-25T14:11:00+11:00",
+    "summary": "Reduce the gap before the stem level sliders.",
+    "details": "Fit the shared label column to the loaded instruments and model names so the waveforms have more room. Keep the sliders, percentages and Solo and Mute buttons aligned."
+  },
+  {
+    "version": "0.27.1",
+    "changedAt": "2026-12-25T14:06:00+11:00",
+    "summary": "Give stem waveforms more room with collapsible controls.",
+    "details": "Use Show controls in the Stem Mixer to hide or restore the level sliders, percentages and buttons while keeping the stem waveforms and track labels visible. Each wider slider now sits beside its percentage, with Solo above Mute on the right."
+  },
+  {
+    "version": "0.27.0",
+    "changedAt": "2026-12-25T12:42:00+11:00",
+    "summary": "Choose bass and vocal models independently.",
+    "details": "Generate stems defaults to HTDemucs 6s. Choose SC Guitar Guard for bass or Mel-Band RoFormer (Kim) for vocals when installed locally. The mixer, saved sessions, stem export JSON and cache identify the models. Earlier sessions without model information still open."
+  },
+  {
     "version": "0.26.3",
     "changedAt": "2026-12-23T17:22:00+11:00",
     "summary": "Prevent flashing and blocky waveforms during zoom.",
-    "details": "Keep the current waveform visible while preparing detailed peaks for a closer view. Update the ruler, original audio and stem lanes together, discard superseded zoom requests and preserve zoom changes when playback crosses the edge of the view."
+    "details": "Keep the current waveform visible while preparing detailed peaks for a closer view. Update the ruler, original audio and stem lanes together, discard superseded zoom requests and preserve zoom changes when playback crosses the edge of the view. Local comparison session 10 pairs CueSlice and Moises AI bass on Mother Mary from 31.644 to 42.473 seconds with matched levels. Sessions 11 and 12 compare SC Guitar Guard against Moises AI and HTDemucs 6s over the same loop."
   },
   {
     "version": "0.26.2",

@@ -17,7 +17,8 @@ struct Engine {
     QString name,revision;
     QList<int> roles;
     // Input and output are stereo 44.1 kHz float blocks on disk.
-    std::function<void(const QString&,const QList<int>&,std::stop_token,const Progress&)> run;
+    std::function<void(const QString&,const QList<int>&,const Models&,std::stop_token,const Progress&)> run;
+    Models alternatives{};
     bool available() const { return run && !roles.isEmpty() && !revision.isEmpty(); }
 };
 
@@ -36,7 +37,17 @@ inline Engine localEngine() {
     engine.name="HTDemucs 6s  ·  Full precision  ·  Local GPU or CPU";
     engine.revision="htdemucs-5c90dfd2-34c22ccb-fp32-ola75-v1";
     engine.roles={stems::combinedGuitar,2,3,4};
-    engine.run=[app,python,worker](const QString& folder,const QList<int>& roles,
+    auto installed=[&](QStringList files) {
+        if (!QFileInfo(app+"/alternatives.py").isFile()) return false;
+        for (const auto& file : files)
+            if (!QFileInfo(app+"/models/"+file).isFile()) return false;
+        return true;
+    };
+    if (installed({"d12395a8-e57c48e6.th","model.ckpt","model.yaml","scnet_roformer.py"}) &&
+        QFileInfo(app+"/bass_guard.py").isFile()) engine.alternatives[stems::bass]=Model::Guard;
+    if (installed({"mel.ckpt","mel.py","attend.py","rotary_embedding_torch.py"}))
+        engine.alternatives[stems::vocals]=Model::Kim;
+    engine.run=[app,python,worker](const QString& folder,const QList<int>& roles,const Models& models,
                                    std::stop_token stop,const Progress& report){
         WorkerProcess process;
         process.setWorkingDirectory(folder);
@@ -47,7 +58,12 @@ inline Engine localEngine() {
         env.insert("CUDA_CACHE_PATH",app+"/runtime/cuda-cache");
         process.setProcessEnvironment(env);
         QStringList args{"-I","-B","-X","utf8",worker};
-        for (int role : roles) args<<stems::labels[role];
+        for (int role : roles) {
+            auto arg=stems::labels[role];
+            if (models[role]==Model::Guard) arg+=":guard";
+            if (models[role]==Model::Kim) arg+=":kim";
+            args<<arg;
+        }
         process.start(python,args,QIODevice::ReadOnly);
         if (!process.waitForStarted(10000)) stems::error("Cannot start local Python. "+process.errorString());
         QString errors;
@@ -137,23 +153,42 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
                      std::stop_token stop,const Progress& report) {
     if (!engine.available() || req.roles.isEmpty() || req.start<0 || req.end>req.source.duration ||
         frame(req.end)<=frame(req.start)) stems::error("Choose an available instrument and range.");
-    for (int i : req.roles)
+    for (int i : req.roles) {
         if (i<0 || i>=stems::count || !engine.roles.contains(i)) stems::error("Instrument unavailable.");
+        if (req.models[i]!=Model::Demucs && req.models[i]!=engine.alternatives[i])
+            stems::error("The selected model is unavailable.");
+    }
     if (frame(req.source.duration)*frameBytes>0xffffffffLL-36)
         stems::error("This recording exceeds the 4 GB WAV limit per stem.");
     report(1,"Checking cache…");
     const QFileInfo before(req.source.path);
     auto modified=before.lastModified();
-    auto key=keyFor(req,engine.revision,stop);
-    const QString folder=root+"/"+key;
-    if (QFileInfo(root).isSymLink() || QFileInfo(folder).isSymLink() || !QDir().mkpath(folder))
-        stems::error("Cannot create the stem cache.");
-    QLockFile lock(folder+".lock");
-    if (!lock.tryLock()) stems::error("Another job is using this recording. Please retry.");
+    // Hash the recording once. Preserve existing 6s folders and cache each
+    // specialist independently of the other instruments in the request.
+    auto base=keyFor(req,engine.revision,stop);
+    auto revision=[&](Model model) {
+        if (model==Model::Guard) return engine.revision+"-sc-34e1d657-ft-e57c48e6-guard-v1";
+        if (model==Model::Kim) return QString("mel-kim-87201f4d-ola75-v1");
+        return engine.revision;
+    };
+    QMap<Model,QString> folders;
+    std::vector<std::unique_ptr<QLockFile>> locks;
+    for (int i : req.roles) {
+        auto model=req.models[i];
+        if (folders.contains(model)) continue;
+        auto key=model==Model::Demucs ? base : QString::fromLatin1(
+            QCryptographicHash::hash((base+":"+revision(model)).toUtf8(),QCryptographicHash::Sha256).toHex());
+        auto folder=root+"/"+key;
+        if (QFileInfo(root).isSymLink() || QFileInfo(folder).isSymLink() || !QDir().mkpath(folder))
+            stems::error("Cannot create the stem cache.");
+        locks.push_back(std::make_unique<QLockFile>(folder+".lock"));
+        if (!locks.back()->tryLock()) stems::error("Another job is using this recording. Please retry.");
+        folders.insert(model,folder);
+    }
     Result result;
     QList<int> missing;
     for (int i : req.roles) {
-        auto path=cachePath(folder,i);
+        auto path=cachePath(folders.value(req.models[i]),i);
         if (!QFileInfo::exists(path)) { missing.append(i); continue; }
         auto cached=stems::validate(path,req.source);
         if (cached.rate!=rate || cached.channels!=2 ||
@@ -167,7 +202,8 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
     Clip segment{req.source,std::max(0.,req.start-10),std::min(req.source.duration,req.end+10)};
     auto length=frame(segment.end)-frame(segment.start);
     QStorageInfo storage(root);
-    qint64 estimate=frameBytes*(length*(missing.size()+1)+frame(req.source.duration)*missing.size());
+    int extra=missing.contains(stems::bass) && req.models[stems::bass]==Model::Guard ? 3 : 0;
+    qint64 estimate=frameBytes*(length*(missing.size()+1+extra)+frame(req.source.duration)*missing.size());
     if (storage.isValid() && storage.bytesAvailable()<estimate+64*1024*1024)
         stems::error("Not enough free space for the requested stems.");
     report(3,"Reading original audio…");
@@ -180,7 +216,7 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
     checkCancel(stop);
     if (!raw.size() || !raw.resize(length*frameBytes) || !raw.flush()) stems::error("Cannot prepare the selected audio.");
     raw.close();
-    engine.run(work.path(),missing,stop,report);
+    engine.run(work.path(),missing,req.models,stop,report);
     checkCancel(stop);
     if (QFileInfo(req.source.path).lastModified()!=modified) stems::error("The recording changed during processing.");
     report(97,"Checking results…");
@@ -190,14 +226,18 @@ inline Result render(const Request& req,const Engine& engine,const QString& root
         result.outputs[i]=stems::validate(path,req.source);
     }
     checkCancel(stop);
-    QJsonObject meta{{"cacheKey",key},{"name",before.fileName()},{"range",req.span()},{"engine",engine.revision}};
-    QSaveFile manifest(folder+"/manifest.json");
-    auto json=QJsonDocument(meta).toJson();
-    if (!manifest.open(QIODevice::WriteOnly) || manifest.write(json)!=json.size() || !manifest.commit())
-        stems::error("Could not write the cache index.");
+    for (auto [model,folder] : folders.asKeyValueRange()) {
+        if (std::none_of(missing.begin(),missing.end(),[&](int i){ return req.models[i]==model; })) continue;
+        QJsonObject meta{{"cacheKey",QFileInfo(folder).fileName()},{"name",before.fileName()},
+            {"range",req.span()},{"engine",revision(model)},{"model",modelName(model)}};
+        QSaveFile manifest(folder+"/manifest.json");
+        auto json=QJsonDocument(meta).toJson();
+        if (!manifest.open(QIODevice::WriteOnly) || manifest.write(json)!=json.size() || !manifest.commit())
+            stems::error("Could not write the cache index.");
+    }
     for (int i : missing) {
         auto& file=result.outputs[i].path;
-        auto target=cachePath(folder,i);
+        auto target=cachePath(folders.value(req.models[i]),i);
         if (!QFile::rename(file,target)) stems::error("Could not publish the generated stem.");
         file=target;
     }

@@ -573,6 +573,19 @@ int testApp(Window& window, const QString& folder) {
             auto base=settings.filePath("Session.wav");
             require(QFile::copy(wave,base),"Isolated practice recording");
             practice.load(base);
+            auto firstView=practice.line;
+            require(practice.zoomLevel->text()=="71×" && firstView->offset==0 &&
+                    waitUntil([&]{return !firstView->detail.empty();}),"Audio opens with detailed 71x waveform");
+            auto plot=firstView->rect().adjusted(0,0,0,-24);
+            auto beforePan=firstView->grab(plot).toImage();
+            for (int i=1;i<=8;++i) firstView->pan->setValue(i*250);
+            require(firstView->pendingSpan && firstView->grab(plot).toImage()==beforePan,
+                    "Horizontal scrolling holds the complete detailed waveform while loading");
+            require(waitUntil([&]{return !firstView->pendingSpan;}) && !firstView->detail.empty() &&
+                    firstView->detailStart==firstView->offset && firstView->pan->value()==2000,
+                    "Rapid scrolling settles on the latest detailed position");
+            practice.grab().save(folder+"/pan-71x.png");
+            practice.fit->click();
             auto mixer=practice.mixer;
             require(!mixer->state.visible && !practice.clip(true).mix,"Original recording bypasses mixer");
             auto menu=practice.stemsButton->menu();
@@ -637,6 +650,10 @@ int testApp(Window& window, const QString& folder) {
             require(waitUntil([&]{ return !mixer->rows[6].wave->peaks.empty(); }),"Seven asynchronous stem waveforms");
             require(mixer->rows[0].wave->cursor==1.2 && mixer->rows[6].wave->end==1.6,"Shared playhead and range");
             auto& lead=mixer->rows[0];
+            require(lead.solo->text()=="S" && lead.mute->text()=="M" &&
+                    lead.solo->font().bold() && lead.mute->font().bold() &&
+                    lead.solo->toolTip().startsWith("Solo ") && lead.mute->accessibleName().startsWith("Mute "),
+                    "Bold S and M buttons retain descriptive action names");
             lead.solo->click();
             lead.level->setValue(50);
             auto render=[](const Clip& sample){
@@ -670,6 +687,23 @@ int testApp(Window& window, const QString& folder) {
             practice.speed->setValue(0.75);
             practice.effects->setChecked(true);
             practice.grab().save(folder+"/stem-audio.png");
+            require(lead.solo->width()==28 && lead.mute->width()==28 && lead.level->width()==104 &&
+                    lead.level->geometry().right()<lead.value->x() &&
+                    lead.value->geometry().right()<lead.solo->x() &&
+                    lead.solo->x()==lead.mute->x() && lead.solo->geometry().bottom()<lead.mute->y(),
+                    "Level and percentage precede vertically stacked Solo and Mute");
+            auto expandedWidth=lead.wave->width();
+            auto sound=mixer->state.exportSettings();
+            mixer->showControls->click();
+            require(waitUntil([&]{return lead.wave->width()>expandedWidth &&
+                    lead.wave->width()==practice.line->width();}) && mixer->state.visible &&
+                    lead.origin->isVisible() && lead.wave->isVisible() && !lead.level->isVisible() &&
+                    !lead.solo->isVisible() && !lead.mute->isVisible() && !lead.value->isVisible() &&
+                    sound==mixer->state.exportSettings(),"Hide controls keeps labelled waveforms, alignment and mix");
+            practice.grab().save(folder+"/stem-controls-hidden.png");
+            mixer->showControls->click();
+            require(waitUntil([&]{return lead.wave->width()==expandedWidth;}) && lead.solo->isVisible() &&
+                    lead.level->value()==50 && mixer->rows[4].mute->isChecked(),"Restore mixer controls without resetting values");
             QTimer::singleShot(35,&practice,[&]{
                 if (auto dialog=practice.findChild<QDialog*>()) {
                     dialog->grab().save(folder+"/stem-export.png");
@@ -695,6 +729,11 @@ int testApp(Window& window, const QString& folder) {
                     lead.wave->detailStart==practice.line->offset &&
                     mixer->rows[6].wave->detailEnd==practice.line->detailEnd,
                     "Deep zoom updates all seven lanes with the ruler");
+            practice.line->pan->setValue(practice.line->pan->maximum());
+            require(!lead.wave->detail.empty() && waitUntil([&]{return !practice.line->pendingSpan;}) &&
+                    lead.wave->offset==practice.line->offset && lead.wave->detailStart==lead.wave->offset &&
+                    mixer->rows[6].wave->detailEnd==practice.line->duration,
+                    "Horizontal pan preserves aligned detail on all stem lanes");
             practice.fit->click();
             practice.zoomIn->click();
             mixer->showWave->click();
@@ -821,26 +860,39 @@ int testApp(Window& window, const QString& folder) {
             studio.setRange(0.4,1.75);
             studio.stemCache=settings.filePath("cache");
             const bool useModel=qEnvironmentVariableIsSet("CUESLICE_TEST_LOCAL_ENGINE");
+            const bool specialists=!useModel || qEnvironmentVariableIsSet("CUESLICE_TEST_SPECIALISTS");
             if (!useModel) {
                 // Exercise timing, cache and job handling on calibration PCM without installing a model.
                 studio.engine={"Test PCM","test-fixture",{2,3,4,stems::combinedGuitar},
-                    [](const QString& dir,const QList<int>& roles,std::stop_token,const separation::Progress&){
+                    [](const QString& dir,const QList<int>& roles,const separation::Models&,std::stop_token,const separation::Progress&){
                         for (int i : roles)
                             if (!QFile::copy(dir+"/input.f32",dir+"/"+stems::labels[i]+".f32"))
                                 stems::error("Could not copy calibration PCM");
                     }};
+                studio.engine.alternatives[2]=separation::Model::Guard;
+                studio.engine.alternatives[4]=separation::Model::Kim;
                 studio.updateStemControls();
             }
             require(studio.generateTracks->isEnabled(),"Generation available with a local engine");
+            bool defaults=false, independent=false;
             QTimer::singleShot(40,&studio,[&]{
                 auto dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 if (!dialog) return;
                 dialog->findChild<QComboBox*>()->setCurrentIndex(1);
+                auto bass=dialog->findChild<QComboBox*>("BassModel");
+                auto vocals=dialog->findChild<QComboBox*>("VocalsModel");
+                defaults=bass && vocals && bass->currentText()=="HTDemucs 6s" && vocals->currentText()=="HTDemucs 6s";
+                if (specialists && defaults) {
+                    bass->setCurrentIndex(1);
+                    independent=bass->currentText()=="SC Guitar Guard" && vocals->currentIndex()==0;
+                    vocals->setCurrentIndex(1);
+                }
                 for (auto box : dialog->findChildren<QCheckBox*>()) if (box->isEnabled()) box->click();
                 dialog->grab().save(folder+"/generate-stems.png");
                 dialog->findChild<QPushButton*>("primary")->click();
             });
             studio.generateTracks->trigger();
+            require(defaults && (!specialists || independent),"Independent model dropdowns start on HTDemucs 6s");
             require(studio.jobProgress && !studio.generateTracks->isEnabled(),"Generation dialog starts one background job");
             QElapsedTimer deadline;
             deadline.start();
@@ -855,6 +907,10 @@ int testApp(Window& window, const QString& folder) {
                     state.tracks[stems::combinedGuitar].media.audio && studio.mixer->picture->isVisible(),
                     "MP4 separation populates four supported roles without mislabelling guitar");
             auto generated=state.tracks[2].media;
+            require(state.tracks[2].model==(specialists ? "SC Guitar Guard" : "HTDemucs 6s") &&
+                    state.tracks[4].model==(specialists ? "Mel-Band RoFormer (Kim)" : "HTDemucs 6s") &&
+                    state.tracks[3].model=="HTDemucs 6s" && state.tracks[7].model=="HTDemucs 6s",
+                    "Generated tracks identify their individual models");
             require(generated.rate==44100 && generated.channels==2 && std::abs(generated.duration-3)<0.0001,
                     "Selection output keeps original duration and float stereo timeline");
             int frames=0;
@@ -888,6 +944,30 @@ int testApp(Window& window, const QString& folder) {
             require(QFile::copy(fixture("quality.mp3",audio+QStringList{"-b:a","320k"}),namedSource),"Create named MP3 export fixture");
             Window compare(true);
             compare.load(namedSource);
+            compare.fit->click();
+            auto standard=state;
+            for (auto& track : standard.tracks)
+                if (track.generated) track.model="HTDemucs 6s";
+            compare.setAttribute(Qt::WA_DontShowOnScreen);
+            compare.resize(1120,930);
+            compare.show();
+            compare.mixer->install(standard,false);
+            compare.updateWaveView();
+            auto& guitar=compare.mixer->rows[stems::combinedGuitar];
+            require(waitUntil([&]{return !guitar.wave->peaks.empty() &&
+                    guitar.wave->width()==compare.line->width();}),"Default stem layout aligns with the ruler");
+            require(guitar.name->width()>=guitar.name->sizeHint().width() &&
+                    guitar.level->x()-guitar.name->x()-guitar.name->sizeHint().width()<=14,
+                    "Combined guitar fits with a compact gap before the level slider");
+            compare.mixer->list->viewport()->grab().save(folder+"/default-stem-spacing.png");
+            compare.mixer->showControls->click();
+            QCoreApplication::processEvents();
+            require(guitar.name->width()>=guitar.name->sizeHint().width() &&
+                    guitar.controlsBox->width()-guitar.name->x()-guitar.name->sizeHint().width()<=10 &&
+                    compare.line->width()==guitar.wave->width(),"Collapsed labels fit the longest name and align with the ruler");
+            compare.mixer->list->viewport()->grab().save(folder+"/collapsed-stem-spacing.png");
+            compare.mixer->showControls->click();
+            compare.hide();
             compare.mixer->install(state,false);
             const QStringList expected{"Time On My Hands-stem-Bass.mp3","Time On My Hands-stem-Drums.mp3",
                 "Time On My Hands-stem-Vocals.mp3","Time On My Hands-stem-Guitar (Combined).mp3"};
@@ -922,6 +1002,9 @@ int testApp(Window& window, const QString& folder) {
             auto fullReport=config::read(fullRecord.path);
             auto fullRange=fullReport["exportRange"].toObject();
             auto exported=fullReport["exportedFiles"].toArray();
+            require(exported.first().toObject()["model"]==state.tracks[2].model &&
+                    fullReport["mixer"].toObject()["tracks"].toObject()["Vocals"].toObject()["model"]==state.tracks[4].model,
+                    "Export JSON records models on files and mixer tracks");
             require(fullRecord.path.endsWith("Time On My Hands-stem.json") && exported.size()==4 &&
                     fullRange["scope"]=="entireRecording" && fullRange["startSeconds"].toDouble()==0 &&
                     fullRange["endSeconds"].toDouble()==compare.media.duration &&
@@ -965,7 +1048,13 @@ int testApp(Window& window, const QString& folder) {
                 require(lowInfo.rate==22050 && (ext=="mp3" ? lowInfo.lossyKbps==160 : lowInfo.bitDepth==16),
                         "Low-rate stem preserves original sample rate and respects encoder limits");
             }
-            studio.startGeneration({studio.media,0.4,1.75,{2}});
+            separation::Request repeat{studio.media,0.4,1.75,{2}};
+            if (specialists) repeat.models[2]=separation::Model::Guard;
+            if (!useModel) {
+                auto alternate=separation::render({studio.media,0.4,1.75,{2}},studio.engine,studio.stemCache,{},[](int,QString){});
+                require(!alternate.reused && alternate.outputs[2].path!=generated.path,"Model changes cannot reuse the wrong bass");
+            }
+            studio.startGeneration(repeat);
             require(waitUntil([&]{return !studio.jobProgress;}) && studio.status->text().contains("cached"),
                     "Subset of previously generated roles is reused without a worker");
             QTimer::singleShot(35,&studio,[&]{
@@ -990,6 +1079,7 @@ int testApp(Window& window, const QString& folder) {
             auto shorter=fixture("Imported-Drums.flac",{"-i",noise,"-t","2.451"});
             auto late=fixture("delayed.flac",{"-i",noise,"-af","adelay=200","-t","3"});
             ab.load(wave);
+            ab.fit->click();
             auto m=ab.mixer;
             stems::State original;
             original.active=original.visible=true;
@@ -1111,6 +1201,10 @@ int testApp(Window& window, const QString& folder) {
                 eight.tracks[i]=eight.tracks[3];
                 eight.tracks[i+stems::count]=eight.tracks[3+stems::count];
             }
+            eight.tracks[2].model="SC Guitar Guard";
+            eight.tracks[3].model="HTDemucs 6s";
+            eight.tracks[4].model="Mel-Band RoFormer (Kim)";
+            eight.tracks[7].model="HTDemucs 6s";
             m->install(eight,false);
             require(waitUntil([&]{ return !m->rows.back().wave->peaks.empty(); }),"Eight mixer lanes ready");
             m->rows[2].solo->click();
@@ -1118,8 +1212,22 @@ int testApp(Window& window, const QString& folder) {
                 ab.theme->setChecked(dark);
                 QCoreApplication::processEvents();
                 auto area=m->list->viewport();
+                auto model=m->rows[4].model;
+                require(model->isVisible() && model->width()>=model->fontMetrics().horizontalAdvance(model->text()) &&
+                        !m->rows[bass].model->isVisible(),"Full vocal model label fits and imports keep their own source");
                 auto width=m->rows[2].wave->mapTo(area,QPoint()).x();
                 area->grab(QRect(0,0,width,area->height())).save(folder+(dark ? "/labels-dark.png" : "/labels-light.png"));
+                if (dark) {
+                    ab.grab().save(folder+"/mixer-expanded.png");
+                    m->showControls->click();
+                    require(waitUntil([&]{return m->rows[2].wave->width()==ab.line->width() &&
+                            m->rows[2].wave->mapTo(area,QPoint()).x()<width;}) &&
+                            m->rows[2].source->isVisible() && m->rows[bass].source->isVisible() &&
+                            model->height()>=model->heightForWidth(model->width()),
+                            "Compact mixer retains A/B sources and model labels");
+                    ab.grab().save(folder+"/mixer-collapsed.png");
+                    m->showControls->click();
+                }
                 require(m->rows[2].source->height()<=22 && m->rows[2].source->text()=="CueSlice" &&
                         m->rows[bass].source->text()=="Imported","Compact source selectors in both themes");
             }
@@ -1159,6 +1267,7 @@ int testApp(Window& window, const QString& folder) {
                     "First session save creates a dedicated folder with a JSON file");
             auto manifest=config::read(saved);
             auto tracksJson=manifest["mixer"].toObject()["tracks"].toArray();
+            require(tracksJson.first().toObject()["model"]=="SC Guitar Guard","Session preserves bass model");
             require(tracksJson.size()==8 && !QJsonDocument(manifest).toJson().contains(settings.path().toUtf8()) &&
                     !QJsonDocument(manifest).toJson().contains("cache/"),"Eight session tracks without cache or machine paths");
             auto before=QFileInfo(saved).absoluteDir().entryList(QDir::Files);
@@ -1238,6 +1347,7 @@ int testApp(Window& window, const QString& folder) {
             auto legacyMix=legacy["mixer"].toObject();
             auto legacyBass=tracksJson[0].toObject();
             legacyBass.remove("generatedFromSha256");
+            legacyBass.remove("model");
             legacyBass["file"]=QFileInfo(oldStem).fileName();
             legacyBass["sha256"]=fingerprint(oldStem);
             legacyMix["tracks"]=QJsonArray{legacyBass};
@@ -1245,7 +1355,8 @@ int testApp(Window& window, const QString& folder) {
             auto oldPath=oldFolder+"/Legacy-CueSlice-session.json";
             config::writeJson(oldPath,legacy);
             ab.load(oldPath);
-            require(m->state.size()==1 && m->state.tracks[2].generated,"Open a session with an ID-suffixed float WAV");
+            require(m->state.size()==1 && m->state.tracks[2].generated &&
+                    m->rows[2].model->text()=="Model not recorded","Open older sessions without guessing model names");
             chooseSession("Repacked");
             ab.saveSessionAsAction->trigger();
             auto repacked=QFileInfo(ab.sessionPath).absoluteDir();
@@ -1290,6 +1401,7 @@ int testApp(Window& window, const QString& folder) {
                     "Video-only file clears previous audio details");
         }
         require(waitUntil([&]{ return !window.line->peaks.empty(); }),"Waveform");
+        window.fit->click();
         window.grab().save(folder+"/wave.png");
         require(window.zoomLabel->isVisible() && window.zoomDivider->isVisible() &&
                 window.zoomLabel->geometry().right()<window.zoomOut->x() &&
@@ -1331,7 +1443,8 @@ int testApp(Window& window, const QString& folder) {
         for (int i=0;i<8 && window.zoomIn->isEnabled();++i) window.zoomIn->click();
         require(timeline->pendingSpan && beforeZoom==timeline->grab().toImage(),
                 "Keep the rendered waveform intact during deep zoom");
-        require(waitUntil([&]{ return timeline->detail.size()==2400; }),"Decode 50 ms of waveform detail");
+        require(waitUntil([&]{ return !timeline->pendingSpan; }) && timeline->visible==3./71 &&
+                timeline->detail.size()>=2028,"Decode the 71x minimum span of a three-second clip");
         require(window.size()==originalSize && timeline->start==1 && timeline->end==2 &&
                 window.position==1.5,"Zoom preserves window, selection and playback position");
         window.grab().save(folder+"/zoom.png");
@@ -1340,7 +1453,8 @@ int testApp(Window& window, const QString& folder) {
         require(timeline->pendingSpan && deepZoom==timeline->grab().toImage(),
                 "Zoom out never stretches the overview over the detailed view");
         window.zoomIn->click();
-        require(waitUntil([&]{ return !timeline->pendingSpan; }) && timeline->detail.size()==2400,
+        require(waitUntil([&]{ return !timeline->pendingSpan; }) && timeline->visible==3./71 &&
+                timeline->detail.size()>=2028,
                 "Reversing zoom supersedes pending detail");
         window.playing=true;
         window.position=1.53;
@@ -1354,7 +1468,7 @@ int testApp(Window& window, const QString& folder) {
         window.zoomOut->click();
         window.position=1.65;
         window.repaintTime();
-        require(waitUntil([&]{return !timeline->pendingSpan;}) && timeline->visible==0.1 &&
+        require(waitUntil([&]{return !timeline->pendingSpan;}) && timeline->visible==6./71 &&
                 !timeline->detail.empty(),"Playback crossing an edge preserves the requested zoom");
         window.playing=false;
         window.seek(1.5);

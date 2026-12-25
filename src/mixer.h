@@ -32,11 +32,13 @@ public:
 class Mixer : public QSplitter {
     struct Row {
         QFrame* strip=new QFrame;
-        QPushButton *solo=new Rounded<QPushButton>("Solo"), *mute=new Rounded<QPushButton>("Mute");
+        QWidget* controlsBox=new QWidget;
+        QLabel* name=new QLabel;
+        QPushButton *solo=new Rounded<QPushButton>("S"), *mute=new Rounded<QPushButton>("M");
         GainSlider* level=new GainSlider;
         QLabel* value=new QLabel;
         QRadioButton* source=new QRadioButton;
-        QLabel *origin=new QLabel, *marker=new QLabel;
+        QLabel *origin=new QLabel, *marker=new QLabel, *model=new QLabel;
         Timeline* wave=new Timeline;
     };
     Timeline* line;
@@ -54,7 +56,40 @@ class Mixer : public QSplitter {
     std::jthread scan;
     int revision=0;
     bool syncing=false;
-    static constexpr int labelWidth=380;
+    static constexpr int buttonWidth=28, sliderWidth=104, percentWidth=37;
+    static constexpr int labelWidth=306+buttonWidth, labelInsets=10+4+6+8;
+
+    void showTrackControls(bool expanded) {
+        // In compact mode the listening buttons already indicate the active source.
+        sourceLabel->setVisible(expanded && !line->rulerOnly);
+        int width=expanded ? labelWidth : originalLabel->sizeHint().width()+20;
+        for (auto& r : rows) {
+            r.level->setVisible(expanded);
+            r.value->setVisible(expanded);
+            r.solo->setVisible(expanded);
+            r.mute->setVisible(expanded);
+            r.model->setWordWrap(!expanded);
+            if (r.strip->isHidden()) continue;
+            // Include scrolled-off rows, but never reserve space for unloaded stems.
+            auto textWidth=r.name->sizeHint().width();
+            if (!r.source->isHidden()) textWidth=std::max(textWidth,r.source->sizeHint().width());
+            width=std::max(width,expanded ? r.controlsBox->layout()->sizeHint().width()
+                                          : textWidth+labelInsets);
+        }
+        caption->setFixedWidth(width);
+        for (auto& r : rows) {
+            r.controlsBox->setFixedWidth(width);
+            if (r.strip->isHidden()) continue;
+            int height=62;
+            if (!expanded && !r.model->isHidden()) {
+                auto sourceHeight=r.source->isHidden() ? r.origin->sizeHint().height() : r.source->sizeHint().height();
+                height=std::max(height,6+r.name->sizeHint().height()+sourceHeight+
+                                r.model->heightForWidth(width-labelInsets));
+            }
+            r.strip->setMinimumHeight(height);
+        }
+        alignRuler();
+    }
 
     void scanWaves() {
         auto sources=state.tracks;
@@ -85,6 +120,7 @@ class Mixer : public QSplitter {
         int n=state.size();
         title->setText(QString("<b>Stem Mixer</b>　%1 %2").arg(n).arg(n==1 ? "stem" : "stems"));
         empty->setVisible(!n);
+        showControls->setVisible(n>0);
         active->setEnabled(n>0);
         reset->setEnabled(n>0);
         original->setChecked(!state.active);
@@ -123,6 +159,11 @@ class Mixer : public QSplitter {
             r.source->setVisible(both);
             r.origin->setVisible(!both);
             if (refreshLabels) {
+                r.model->setText(t.generated && t.model.isEmpty() ? "Model not recorded" : t.model);
+                r.model->setVisible(!r.model->text().isEmpty());
+                r.model->setToolTip(r.model->text());
+                r.model->setStyleSheet(line->dark ? "font: 9pt 'Segoe UI'; color:#bed1df;" :
+                                                   "font: 9pt 'Segoe UI'; color:#425b6e;");
                 r.origin->setText(state.source(i));
                 auto accent=t.generated ? "#51e1bf" : "#78c4ff";
                 r.marker->setStyleSheet(QString("background:%1;border-radius:2px;").arg(r.wave->trackColor.name()));
@@ -136,7 +177,6 @@ class Mixer : public QSplitter {
             r.source->setText(sourceName);
             r.source->setAccessibleName(names[i%stems::count]+" "+sourceName);
             r.source->setToolTip(QString("Use this source in the custom mix  ·  %1 ms").arg(t.offsetMs));
-            r.strip->setMinimumHeight(46);
             r.strip->setToolTip(QDir::toNativeSeparators(t.media.path));
             r.solo->setChecked(t.solo);
             r.mute->setChecked(t.mute);
@@ -146,6 +186,7 @@ class Mixer : public QSplitter {
             audible|=!r.wave->dim;
             r.wave->update();
         }
+        if (refreshLabels) showTrackControls(showControls->isChecked());
         if (state.active && !audible && n) hint->setText("No audible tracks here. Check source, solo and mute.");
         syncing=false;
     }
@@ -171,6 +212,7 @@ public:
     QPushButton* generateButton=new Rounded<QPushButton>("Generate stems…");
     QPushButton* saveButton=new Rounded<QPushButton>("Save stems…");
     QCheckBox* showWave=new StemCheckBox("Show original waveform");
+    QCheckBox* showControls=new StemCheckBox("Show controls");
     QScrollArea* list=new QScrollArea;
     std::array<Row,trackCount> rows;
     std::function<void()> onChange;
@@ -220,6 +262,9 @@ public:
         tools->addWidget(title);
         tools->addSpacing(12);
         tools->addWidget(showWave);
+        showControls->setChecked(true);
+        showControls->setToolTip("Show or hide level, solo and mute controls without hiding the waveforms");
+        tools->addWidget(showControls);
         tools->addStretch();
         tools->addWidget(new QLabel("Listen to"));
         auto hideButton=new Rounded<QPushButton>("Hide mixer  ▾");
@@ -248,18 +293,27 @@ public:
         layout->addLayout(rulerRow);
         caption->setFixedWidth(labelWidth);
         auto captions=new QVBoxLayout(caption);
-        captions->setContentsMargins(12,0,6,0);
+        captions->setContentsMargins(12,0,8,0);
         captions->setSpacing(0);
         auto headings=new QHBoxLayout;
-        headings->addWidget(new QLabel("Instrument / Source"),1);
-        auto controlsHeading=new QLabel("Controls");
-        controlsHeading->setFixedWidth(110);
-        controlsHeading->setAlignment(Qt::AlignCenter);
-        headings->addWidget(controlsHeading);
+        headings->setSpacing(6);
+        auto instrumentHeading=new QLabel("Instrument / Source");
+        headings->addWidget(instrumentHeading,1);
         auto levelHeading=new QLabel("Level");
-        levelHeading->setFixedWidth(110);
+        levelHeading->setFixedWidth(sliderWidth+6+percentWidth);
         levelHeading->setAlignment(Qt::AlignCenter);
         headings->addWidget(levelHeading);
+        auto controlsHeading=new QLabel("S/M");
+        controlsHeading->setToolTip("Solo / Mute");
+        controlsHeading->setFixedWidth(buttonWidth);
+        controlsHeading->setAlignment(Qt::AlignCenter);
+        headings->addWidget(controlsHeading);
+        connect(showControls,&QCheckBox::toggled,this,[this,instrumentHeading,levelHeading,controlsHeading](bool expanded){
+            instrumentHeading->setText(expanded ? "Instrument / Source" : "Instrument");
+            levelHeading->setVisible(expanded);
+            controlsHeading->setVisible(expanded);
+            showTrackControls(expanded);
+        });
         captions->addLayout(headings);
         auto source=new QHBoxLayout;
         source->addWidget(originalLabel,1);
@@ -302,11 +356,10 @@ public:
                 pair->addWidget(rows[role+stems::count].strip,1);
             }
             r.strip->setObjectName("instrument");
-            r.strip->setMinimumHeight(40);
             auto strip=new QHBoxLayout(r.strip);
             strip->setContentsMargins(0,0,0,0);
             strip->setSpacing(0);
-            auto controlsBox=new QWidget;
+            auto controlsBox=r.controlsBox;
             controlsBox->setFixedWidth(labelWidth);
             auto box=new QHBoxLayout(controlsBox);
             box->setContentsMargins(10,3,8,3);
@@ -316,7 +369,11 @@ public:
             auto instrument=new QVBoxLayout;
             instrument->setSpacing(0);
             instrument->addStretch();
-            instrument->addWidget(new QLabel("<b>"+names[role]+"</b>"));
+            r.name->setText("<b>"+names[role]+"</b>");
+            instrument->addWidget(r.name);
+            r.model->setTextFormat(Qt::PlainText);
+            r.model->setMaximumWidth(169);
+            instrument->addWidget(r.model);
             instrument->addWidget(r.origin);
             r.source->setAutoExclusive(false);
             r.source->setObjectName(i<stems::count ? "sourceA" : "sourceB");
@@ -329,15 +386,18 @@ public:
                 state.preferred[i%stems::count]=i/stems::count;
                 compare(2);
             });
+            auto buttons=new QVBoxLayout;
+            buttons->setSpacing(3);
+            buttons->setAlignment(Qt::AlignVCenter);
             for (auto b : {r.solo,r.mute}) {
                 bool solo=b==r.solo;
                 b->setObjectName(solo ? "solo" : "mute");
-                b->setFixedSize(solo ? 48 : 52,29);
+                b->setFixedSize(buttonWidth,26);
                 b->setCheckable(true);
                 b->setCursor(Qt::PointingHandCursor);
                 b->setToolTip((solo ? "Solo " : "Mute ")+names[role]);
                 b->setAccessibleName(b->toolTip());
-                box->addWidget(b);
+                buttons->addWidget(b);
                 connect(b,&QPushButton::clicked,this,[this,i,solo](bool on){
                     auto& t=state.tracks[i];
                     (solo ? t.solo : t.mute)=on;
@@ -354,7 +414,7 @@ public:
                     listen(true);
                 });
             }
-            r.level->setFixedWidth(66);
+            r.level->setFixedWidth(sliderWidth);
             r.level->setAccessibleName(names[role]+" volume");
             r.level->setToolTip("Double-click to restore 100%");
             r.level->setStyleSheet(QString("QSlider::groove:horizontal {height:4px;background:#567185;}"
@@ -366,9 +426,10 @@ public:
                 listen(true);
             });
             box->addWidget(r.level);
-            r.value->setFixedWidth(37);
+            r.value->setFixedWidth(percentWidth);
             r.value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
             box->addWidget(r.value);
+            box->addLayout(buttons);
             strip->addWidget(controlsBox);
             auto w=r.wave;
             w->setMinimumSize(120,36);
@@ -443,7 +504,7 @@ public:
         caption->setVisible(state.visible);
         // Keep the time ruler aligned even when the original lane is hidden.
         originalLabel->setVisible(!line->rulerOnly);
-        sourceLabel->setVisible(!line->rulerOnly);
+        sourceLabel->setVisible(showControls->isChecked() && !line->rulerOnly);
         line->setMinimumHeight(state.visible ? h : 230);
         line->setMaximumHeight(state.visible ? h : QWIDGETSIZE_MAX);
         line->update();
